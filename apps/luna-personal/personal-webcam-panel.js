@@ -2,6 +2,8 @@
 // Shares identical 3-zone layout, 16:9 viewfinder, unified 2D Gimbal, and bottom Camera Controls dock with Shooting.
 import { mountLiveWorkspace } from './personal-live-workspace.js'
 
+const dismissedNetworkWarnings = new Set()
+
 export function mountWebcamTab(article, options = {}) {
   const { liveApi, onOpenDownloads, onMessage } = options
 
@@ -9,11 +11,44 @@ export function mountWebcamTab(article, options = {}) {
   let presetSelect = null
   let mirrorCheck = null
   let driverPill = null
+  let netPill = null
+  let netBanner = null
+  let netBannerText = null
+  let netBannerClose = null
+  let lastNetworkAdvice = null
   let installBtn = null
   let obsInput = null
   let copyObsBtn = null
   let currentObsUrl = null
   let lastWebcamActive = false
+  let disposed = false
+
+  function applyNetworkAdvice(advice) {
+    if (!advice || disposed) return
+    lastNetworkAdvice = advice
+    const isWarn = advice.status === 'single-wifi-warning' || advice.status === 'no-wifi-warning'
+    if (netPill) {
+      netPill.textContent = advice.badgeText || (isWarn ? 'Wi-Fi Warning' : 'Wi-Fi OK')
+      netPill.dataset.tone = isWarn ? 'warn' : 'live'
+      netPill.title = advice.tooltip || ''
+      netPill.hidden = false
+    }
+    if (netBanner && netBannerText) {
+      if (isWarn && advice.bannerText && !dismissedNetworkWarnings.has(advice.status)) {
+        netBannerText.textContent = advice.bannerText
+        netBanner.hidden = false
+      } else {
+        netBanner.hidden = true
+      }
+    }
+  }
+
+  function refreshNetworkAdvice() {
+    if (!liveApi?.networkAdvice) return
+    void liveApi.networkAdvice().then((advice) => {
+      if (!disposed) applyNetworkAdvice(advice)
+    }).catch(() => {})
+  }
 
   function applyDriverUi(drv) {
     if (!drv || !driverPill) return
@@ -48,6 +83,7 @@ export function mountWebcamTab(article, options = {}) {
     isPhotoMode: () => false,
     getRecordMode: () => 'video',
     releaseOnUnmount: false,
+    onBeforeStart: () => refreshNetworkAdvice(),
     mountHudRight(container, ctx) {
       container.innerHTML =
         '<button type="button" class="wc-wake-btn" disabled title="Wake camera screen and gimbal">Wake</button>'
@@ -66,6 +102,7 @@ export function mountWebcamTab(article, options = {}) {
         + '</div>'
         + '</div>'
         + '<span class="live-pill wc-driver-pill" data-tone="off" title="Windows DirectShow virtual camera driver status">VirtualCam: Checking...</span>'
+        + '<span class="live-pill wc-net-pill" data-tone="off" hidden></span>'
         + '<button type="button" class="wc-install-driver" hidden title="Register LunaSync Virtual Camera for current user (no admin required)">Install DirectShow</button>'
 
       wakeBtn = container.querySelector('.wc-wake-btn')
@@ -83,7 +120,30 @@ export function mountWebcamTab(article, options = {}) {
       const resetAdjBtn = container.querySelector('.wc-adj-reset')
       const closeAdjBtn = container.querySelector('.wc-adj-close')
       driverPill = container.querySelector('.wc-driver-pill')
+      netPill = container.querySelector('.wc-net-pill')
       installBtn = container.querySelector('.wc-install-driver')
+
+      const hudEl = container.closest('.live-hud')
+      if (hudEl && !article.querySelector('.wc-net-banner')) {
+        netBanner = document.createElement('div')
+        netBanner.className = 'wc-net-banner'
+        netBanner.setAttribute('role', 'status')
+        netBanner.hidden = true
+        netBanner.innerHTML =
+          '<span class="wc-net-banner-text"></span>'
+          + '<button type="button" class="wc-net-banner-close" aria-label="Dismiss network notice">&times;</button>'
+        hudEl.insertAdjacentElement('afterend', netBanner)
+        netBannerText = netBanner.querySelector('.wc-net-banner-text')
+        netBannerClose = netBanner.querySelector('.wc-net-banner-close')
+        if (netBannerClose) {
+          netBannerClose.onclick = () => {
+            if (lastNetworkAdvice?.status) {
+              dismissedNetworkWarnings.add(lastNetworkAdvice.status)
+            }
+            if (netBanner) netBanner.hidden = true
+          }
+        }
+      }
 
       wakeBtn.onclick = () => void ctx.sendCmd({ type: 'wake-screen' })
 
@@ -194,7 +254,12 @@ export function mountWebcamTab(article, options = {}) {
         })
       }
 
-      return () => document.removeEventListener('click', onDocClick)
+      refreshNetworkAdvice()
+
+      return () => {
+        disposed = true
+        document.removeEventListener('click', onDocClick)
+      }
     },
     mountStageBar(container, ctx) {
       container.innerHTML =

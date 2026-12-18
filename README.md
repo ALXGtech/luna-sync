@@ -73,6 +73,7 @@ Open the **Webcam** tab and click **Install DirectShow** once. It registers the 
 - Choose `720p (Native 16:9)` or `1080p (Scaled 16:9)` and optional `Mirror output`.
 - Open **`Video...`** to adjust live **Brightness**, **Contrast**, **Saturation**, and **`I-Log -> Rec.709`** conversion on both the preview and virtual camera output without altering in-camera recordings.
 - Keep `Webcam` streaming live (`LIVE` badge in the sidebar) while browsing `Settings` or `PC/NAS Gallery`, or hit `REC` right inside `Webcam` to record full `4K`/`8K` video to the camera at the same time.
+- **Desktop vs. laptop networking:** live video from Luna Ultra streams over Wi-Fi only (USB-C on `v1.2.7` exposes file transfer / Mass Storage only, not UVC or RNDIS). Desktop PCs connected to the internet via Ethernet work out of the box; laptops with a single Wi-Fi adapter need Ethernet or a second USB Wi-Fi adapter to stay online during video calls. The **Webcam** tab automatically checks your Windows network adapters and shows a non-blocking hint if only one Wi-Fi adapter is available.
 - An optional local MPEG-TS URL is also exposed if you prefer adding the feed as an OBS Media Source.
 
 ![Webcam tab showing Streaming status, DirectShow Ready badge, 720p/1080p preset, Video adjustments, Gimbal panel, and Camera Controls](docs/img/screen-webcam.png)
@@ -125,6 +126,7 @@ The **Shooting** tab shares the same 3-zone workspace as **Webcam** and adds cam
   Get-FileHash .\LunaSync-v1.0.0-win64-portable.zip -Algorithm SHA256
   ```
 - **Live stream resolution:** the Luna Ultra Wi-Fi live stream outputs native `1280x720` HEVC at ~30 fps; the `1080p` virtual webcam preset scales that live feed to `1920x1080` while on-camera recording saves at your full selected `4K`/`8K` resolution.
+- **USB-C & laptop webcam networking:** hardware testing on Insta360 Luna Ultra `v1.2.7` confirmed that USB-C exposes `VID:PID 2E1A:1009` as USB Mass Storage only (no UVC webcam or RNDIS/network live-video interface). Live webcam streaming therefore uses Wi-Fi exclusively: desktop PCs on Ethernet keep internet online automatically, while single-Wi-Fi laptops need Ethernet or a second USB Wi-Fi adapter for online calls (local OBS/offline recording still works with one Wi-Fi adapter).
 - **Moving the portable folder:** if you move the `LunaSync` folder after registering the virtual webcam, open **Webcam** once and click **Install DirectShow** / **Start Webcam** so the `HKCU` DLL path updates automatically.
 
 ## For developers

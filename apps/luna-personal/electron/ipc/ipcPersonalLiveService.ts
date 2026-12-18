@@ -5,6 +5,7 @@ import type { IpcContext } from './context'
 import {
   getPersonalGimbalPresets,
   getPersonalLiveDriverStatus,
+  getPersonalLiveNetworkAdvice,
   getPersonalLiveStatus,
   getPersonalLiveWebcamOutput,
   registerPersonalLiveDriver,
@@ -78,6 +79,11 @@ export function register(ctx: IpcContext): void {
   ipcMain.handle('personal:liveDriverStatus', (e) => {
     assertTrusted(e)
     return getPersonalLiveDriverStatus()
+  })
+
+  ipcMain.handle('personal:liveNetworkAdvice', (e) => {
+    assertTrusted(e)
+    return getPersonalLiveNetworkAdvice()
   })
 
   ipcMain.handle('personal:liveRegisterDriver', (e) => {

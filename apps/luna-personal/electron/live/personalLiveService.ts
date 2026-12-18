@@ -31,6 +31,10 @@ import {
   type LiveConsumer,
   type LiveSessionStatus,
 } from './liveSessionOwner'
+import {
+  inspectWebcamNetwork,
+  type WebcamNetworkAdvice,
+} from './webcamNetworkAdvisor'
 
 export type LiveDriverStatus = VirtualCamRegistryStatus
 
@@ -332,6 +336,12 @@ export async function registerPersonalLiveDriver(): Promise<LiveDriverStatus> {
   const { dllPath } = resolveVcamPaths()
   await registerVirtualCamUser(dllPath)
   return getVirtualCamStatus(dllPath)
+}
+
+export async function getPersonalLiveNetworkAdvice(): Promise<WebcamNetworkAdvice> {
+  return inspectWebcamNetwork({
+    helperPath: path.join(app.getAppPath(), 'scripts', 'PersonalWifi.exe'),
+  })
 }
 
 export async function stopPersonalLiveOnQuit(): Promise<void> {

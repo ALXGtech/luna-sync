@@ -34,6 +34,7 @@ export function mountLiveWorkspace(article, config) {
     getRecordMode = () => 'video',
     mountHudRight = null,
     mountStageBar = null,
+    onBeforeStart = null,
     onReadout = null,
     onStatus = null,
   } = config
@@ -329,6 +330,7 @@ export function mountLiveWorkspace(article, config) {
 
   async function startSession() {
     if (busy || !liveApi?.start) return
+    onBeforeStart?.()
     busy = true
     sessionBtn.disabled = true
     setNote(consumer === 'webcam' ? 'Starting webcam stream...' : 'Connecting live monitor...')

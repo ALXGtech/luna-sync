@@ -649,6 +649,7 @@ contextBridge.exposeInMainWorld('personal',{
      stopAll:()=>ipcRenderer.invoke('personal:liveStopAll'),
      command:(req:unknown)=>ipcRenderer.invoke('personal:liveCommand',req),
      driverStatus:()=>ipcRenderer.invoke('personal:liveDriverStatus'),
+     networkAdvice:()=>ipcRenderer.invoke('personal:liveNetworkAdvice'),
      registerDriver:()=>ipcRenderer.invoke('personal:liveRegisterDriver'),
      getWebcamOutput:()=>ipcRenderer.invoke('personal:liveGetWebcamOutput'),
      setWebcamOutput:(opts:unknown)=>ipcRenderer.invoke('personal:liveSetWebcamOutput',opts),
