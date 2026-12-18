@@ -1,0 +1,100 @@
+.player .view { overflow:hidden; border-radius:8px 8px 0 0; }
+dialog[data-source]:not(.player-full):has(.viewer-layout)[open] { display:flex; flex-direction:column; width:94vw; max-width:calc(100vw - 24px); height:calc(100vh - 24px); max-height:calc(100vh - 24px); overflow:hidden; padding:12px 16px 10px; background:var(--bg-canvas, #181a1d); border:1px solid var(--border-strong, #424852); }
+dialog:not(.player-full):has(.viewer-layout) > .dialog-head { flex:none; position:static; display:flex; align-items:center; gap:12px; padding:0 0 10px; margin-bottom:10px; background:transparent; border-bottom:1px solid var(--border-subtle, #2e3238); }
+dialog:not(.player-full):has(.viewer-layout) > .dialog-head #clipName { margin-right:auto; font-size:15px; font-weight:600; color:var(--text-primary, #f0f2f5); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.dialog-head-actions { display:inline-flex; align-items:center; gap:8px; flex:none; }
+.dialog-head-actions .clip-delete { height:34px; padding:0 12px; font-size:13px; display:inline-flex; align-items:center; gap:5px; }
+.dialog-head-actions .dismiss { width:34px; height:34px; font-size:20px; border-radius:7px; display:grid; place-items:center; padding:0; }
+dialog:not(.player-full):has(.viewer-layout) > small { flex:none; margin-top:6px; font-size:12px; color:var(--text-secondary, #a8b0ba); }
+dialog:not(.player-full) .viewer-layout { flex:1 1 auto; min-height:0; grid-template-columns:minmax(0,1fr) clamp(220px,24%,300px); grid-template-rows:minmax(0,1fr); gap:14px; }
+dialog:not(.player-full) .viewer-layout .player { display:flex; flex-direction:column; min-width:0; min-height:0; }
+dialog:not(.player-full) .viewer-layout .player .view-stage { flex:1 1 auto; min-width:0; min-height:0; container-type:size; display:grid; place-items:center; background:#0d0e11; border-radius:8px 8px 0 0; }
+dialog:not(.player-full) .viewer-layout .player .view { width:min(100cqw, calc(100cqh * 16 / 9)); height:auto; aspect-ratio:16/9; max-height:100%; }
+dialog:not(.player-full) .viewer-layout .player .dock { flex:none; }
+dialog:not(.player-full) .viewer-layout .metadata-slot { min-height:0; }
+.player .view.video-surface { aspect-ratio:16/9; background:#303842; }
+.view .video-status { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:2; background:#1c2128e8; border:1px solid #3c4450; color:#f0f2f5; border-radius:8px; padding:7px 14px; font-size:13px; pointer-events:none; }
+.video-surface .proxy-action { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:4; }
+dialog[data-source] .proxy-action:focus-visible { outline:2px solid #7cc0ff; outline-offset:2px; }
+dialog[data-source]:focus, dialog[data-source] :focus { outline:none; }
+dialog[data-source] button:focus-visible, dialog[data-source] input:focus-visible, dialog[data-source] select:focus-visible { outline:2px solid #7cc0ff; outline-offset:2px; }
+.player .view > :is(video,img) { transform:var(--media-transform); }
+
+/* Refined corner action buttons (Favorite & Select checkbox) */
+.view .clip-actions { position:absolute; inset:0; pointer-events:none; z-index:2; }
+.view .clip-actions button { position:absolute; top:10px; width:36px; height:36px; padding:0; display:grid; place-items:center; border-radius:8px; background:rgba(14,16,20,0.74); border:1.5px solid rgba(255,255,255,0.45); color:#f0f2f5; cursor:pointer; transition:background .12s, border-color .12s, opacity .18s ease; }
+.view .clip-actions button:hover:not(:disabled) { background:rgba(28,32,40,0.92); border-color:#ffffff; color:#ffffff; }
+.view .clip-actions .heart { left:10px; font-size:20px; line-height:1; }
+.view .clip-actions .preview-pick { right:10px; width:36px; height:36px; font-size:16px; border-radius:8px; }
+.view .clip-actions .preview-pick[aria-pressed=true] { background:#2563eb; border-color:#93c5fd; color:#ffffff; }
+.view .clip-actions .preview-pick .pick-icon { width:18px; height:18px; pointer-events:none; }
+
+/* Fullscreen top gradient bar (hidden in windowed mode) */
+.fs-top-bar { display:none; }
+.fs-clip-name { font-size:14px; font-weight:600; color:#f5f7fa; text-shadow:0 1px 3px rgba(0,0,0,0.85); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; margin-right:auto; padding-right:104px; }
+.fs-exit { flex:none; height:32px; padding:0 12px; border-radius:7px; font-size:12.5px; font-weight:600; background:rgba(24,27,32,0.82); border:1px solid rgba(255,255,255,0.28); color:#f0f2f5; cursor:pointer; }
+.fs-exit:hover { background:rgba(44,49,58,0.95); border-color:rgba(255,255,255,0.55); color:#fff; }
+
+/* Compact pro player dock */
+.player .dock { background:#14161a; border-top:1px solid #2b2f37; border-radius:0 0 8px 8px; padding:6px 12px 8px; font-size:12.5px; }
+.player .dock #seek { display:block; appearance:none; width:100%; height:22px; margin:0; padding:0; background:transparent; cursor:pointer; }
+.player #seek::-webkit-slider-runnable-track { height:4px; background:rgba(255,255,255,0.22); border-radius:999px; }
+.player #seek::-webkit-slider-thumb { appearance:none; width:12px; height:12px; margin-top:-4px; border-radius:50%; background:#f59e0b; border:2px solid #ffffff; box-shadow:0 1px 4px rgba(0,0,0,0.65); transition:transform .1s ease; }
+.player #seek:hover::-webkit-slider-thumb, .player #seek:active::-webkit-slider-thumb { transform:scale(1.2); }
+.buffer-track { height:2px; margin:-4px 0 7px; border-radius:999px; background:linear-gradient(to right,transparent var(--buffer-left),#7cc0ff var(--buffer-left) var(--buffer-end),transparent var(--buffer-end)) rgba(255,255,255,0.1); pointer-events:none; }
+.dock-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; min-width:0; }
+.player .dock .transport { display:inline-flex; align-items:center; gap:3px; position:static; margin:0; padding:0; flex:none; }
+.player .dock .dock-btn { display:inline-flex; align-items:center; justify-content:center; width:30px; height:28px; min-width:30px; min-height:28px; padding:0; border-radius:6px; background:transparent; border:1px solid transparent; color:#e6ebf0; cursor:pointer; font-size:14px; line-height:1; }
+.player .dock .dock-btn:hover:not(:disabled) { background:rgba(255,255,255,0.12); border-color:rgba(255,255,255,0.22); color:#fff; }
+.player .dock .dock-btn.dock-play { width:34px; background:rgba(255,255,255,0.1); border-color:rgba(255,255,255,0.16); }
+.player .dock .dock-btn.dock-play:hover:not(:disabled) { background:rgba(255,255,255,0.18); border-color:rgba(255,255,255,0.34); }
+.player .dock .dock-btn svg { width:16px; height:16px; pointer-events:none; }
+.player .dock .dock-btn.expand { position:static; }
+.player .dock .dock-clock { font-size:12px; font-variant-numeric:tabular-nums; color:#d8dee6; white-space:nowrap; padding:0 2px; background:transparent; flex:none; }
+.dock-volume { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.dock-volume #volume { width:60px; height:18px; accent-color:#f59e0b; cursor:pointer; margin:0; }
+.player .dock .dock-mute[aria-pressed=true] { color:#fca5a5; }
+.player .dock .speed-strip { display:inline-flex; align-items:center; flex-wrap:wrap; gap:2px; padding:2px; border-radius:7px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); margin-left:auto; }
+.player .dock .speed-strip button { min-width:0; min-height:24px; height:24px; padding:0 6px; border:0; border-radius:5px; background:transparent; color:#cbd2db; font-size:12px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; cursor:pointer; }
+.player .dock .speed-strip button:hover:not(:disabled) { background:rgba(255,255,255,0.14); color:#ffffff; }
+.player .dock .speed-strip button[aria-pressed=true] { background:#f59e0b; color:#141517; font-weight:700; }
+.dock-right { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.player .dock .dock-zoom { min-width:44px; min-height:26px; height:26px; padding:0 7px; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; border-radius:6px; background:transparent; border:1px solid rgba(255,255,255,0.16); color:#c4cbd4; cursor:pointer; }
+.player .dock .dock-zoom[data-zoomed=true] { background:rgba(245,158,11,0.18); border-color:#f59e0b; color:#fde68a; }
+.player .dock .dock-zoom:hover { border-color:rgba(255,255,255,0.38); color:#ffffff; }
+
+/* Fullscreen mode: clean idle frame + smooth mousemove auto-hide HUD */
+dialog.player-full[open] { position:fixed; inset:0; width:100vw; height:100vh; max-width:none; max-height:none; margin:0; padding:0; border:0; overflow:hidden; background:#000; }
+dialog.player-full .player { position:fixed; inset:0; width:100%; height:100%; background:#000; }
+dialog.player-full .player .view-stage, .player:fullscreen .view-stage { position:static; container-type:normal; background:#000; border-radius:0; }
+dialog.player-full .player .view { position:absolute; inset:0; width:100%; height:100%; max-height:none; border:0; border-radius:0; }
+dialog.player-full:not(.hud-visible) .view { cursor:none !important; }
+dialog.player-full .fs-top-bar { display:flex; align-items:center; gap:12px; position:absolute; inset:0 0 auto; z-index:3; padding:12px 18px 28px; background:linear-gradient(180deg, rgba(8,9,12,0.86) 0%, rgba(8,9,12,0) 100%); opacity:0; pointer-events:none; transition:opacity .18s ease; }
+dialog.player-full.hud-visible .fs-top-bar,
+dialog.player-full .fs-top-bar:hover,
+dialog.player-full .fs-top-bar:focus-within { opacity:1; pointer-events:auto; }
+dialog.player-full .view .clip-actions { z-index:4; }
+dialog.player-full .view .clip-actions button { top:12px; width:32px; height:32px; border-radius:7px; }
+dialog.player-full .view .clip-actions .heart { left:auto; right:180px; font-size:18px; }
+dialog.player-full .view .clip-actions .preview-pick { right:140px; }
+dialog.player-full:not(.hud-visible) .view .edge-skip { opacity:0; pointer-events:none; }
+dialog.player-full .view .edge-skip { opacity:0; pointer-events:none; transition:opacity .18s ease; }
+dialog.player-full.hud-visible .view .edge-skip:enabled,
+dialog.player-full .view .edge-skip:focus-visible { opacity:0.68; pointer-events:auto; }
+dialog.player-full.hud-visible .view .edge-skip:hover:enabled { opacity:1; }
+dialog.player-full .player .dock { position:absolute; inset:auto 0 0; width:100%; max-height:100%; overflow-y:auto; z-index:3; border:0; border-radius:0; padding:20px 20px 10px; background:linear-gradient(180deg, rgba(10,11,14,0) 0%, rgba(10,11,14,0.88) 38%, rgba(10,11,14,0.96) 100%); backdrop-filter:blur(10px); opacity:0; pointer-events:none; transition:opacity .18s ease; }
+dialog.player-full.hud-visible .player .dock,
+dialog.player-full .player .dock:is(:hover,:has(#seek:active),:not(.pointer-focus):has(:focus-visible)) { opacity:1; pointer-events:auto; }
+dialog.player-full :is(.dialog-head,.metadata-slot), dialog.player-full > small { display:none; }
+
+@media (max-width:680px) {
+  dialog:not(.player-full) .viewer-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; gap:8px; }
+  dialog:not(.player-full) .metadata-pane { position:relative; max-height:12rem; }
+}
+@media (prefers-reduced-motion:reduce) {
+  dialog.player-full .fs-top-bar,
+  dialog.player-full .player .dock,
+  dialog.player-full .edge-skip,
+  .view .clip-actions button,
+  .player #seek::-webkit-slider-thumb { transition:none; }
+}

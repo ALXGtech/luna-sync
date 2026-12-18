@@ -1,0 +1,36 @@
+.grid.file-rows.personal-timeline {
+  display:grid; width:100%; grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--thumb,180px)),1fr));
+  gap:12px; border:0; background:transparent;
+}
+.grid.personal-timeline + .camera-art-space,.grid.personal-timeline .file-head {display:none}
+.personal-timeline h3 {grid-column:1/-1; margin:8px 0 0; font-size:14px}
+.grid.personal-timeline .card {min-width:0; padding:9px; border-radius:8px}
+.grid.personal-timeline .card .watch {display:block;width:100%}
+.grid.personal-timeline .card .scene {display:block;width:100%;height:auto;aspect-ratio:16/9}
+.grid.personal-timeline .watch small:nth-last-child(-n+2) {display:none}
+.grid.personal-timeline .card button:is(.pick,.heart) {top:9px!important;transform:none}
+.grid.personal-timeline .card button.pick {right:9px;left:auto}
+.grid.personal-timeline .card button.heart {left:9px}
+.row-group {content-visibility:auto}
+.camera-start {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+.camera-start h1 { margin: 0; }
+.camera-start p { margin: 0; color: #c8d2dc; }
+.camera-start .camera-start-art { width: min(175px, 32vw); height: auto; opacity: .48; pointer-events: none; }
+/* Reconnect installs an empty List shell. Size the art from the remaining article,
+   rather than the populated list's sticky side column. */
+body[data-gallery=camera] article:has(.camera-strip:is([data-state=joining],[data-state=offline])):has(.camera-list-layout):not(:has(.card)) {
+  display:flex;flex-direction:column;padding-bottom:0;
+  & > .gallery-head {flex:none;margin-bottom:0}
+  & .camera-list-layout {flex:1;position:relative;min-height:0;margin-inline:calc(-1 * var(--gutter))}
+  & .camera-list-layout > .file-rows {display:none}
+  & .camera-art-space {position:absolute;inset:0;container-type:normal}
+  & .camera-art-space img {display:block;width:100%;height:100%;object-fit:contain;opacity:.48}
+}

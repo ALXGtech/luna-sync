@@ -1,0 +1,12 @@
+FFmpeg / FFprobe External Binaries Notice
+
+Luna Sync invokes FFmpeg (ffmpeg.exe) and FFprobe (ffprobe.exe) as separate
+external command-line executables. No FFmpeg source code or libraries are
+compiled or linked into Luna Sync's own code.
+
+FFmpeg is licensed under the GNU Lesser General Public License (LGPL) v2.1+
+or GNU General Public License (GPL) v2+, depending on the build configuration.
+
+Official project website and source code:
+https://ffmpeg.org/
+https://ffmpeg.org/legal.html

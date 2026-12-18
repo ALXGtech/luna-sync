@@ -1,0 +1,140 @@
+.device-connect-wireless-preparation {
+  display: grid;
+  gap: 12px;
+  margin-top: 24px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 20px;
+}
+
+.device-connect-wireless-preparation-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.device-connect-wireless-preparation-header > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.device-connect-wireless-preparation-header > div > span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.device-connect-wireless-state {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  color: var(--blue);
+  padding: 5px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.device-connect-wireless-state.success {
+  background: color-mix(in srgb, #16803c 10%, transparent);
+  color: #16803c;
+}
+
+.device-connect-wireless-state.system {
+  background: color-mix(in srgb, #b45309 10%, transparent);
+  color: #b45309;
+}
+
+.device-connect-wireless-header-actions {
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px !important;
+  min-width: max-content !important;
+}
+
+.device-connect-wireless-credentials {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--parchment);
+  padding: 12px;
+}
+
+.device-connect-wireless-credentials > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.device-connect-wireless-credentials span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.device-connect-wireless-credentials strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-connect-wireless-system {
+  display: grid;
+  gap: 10px;
+  border: 1px solid color-mix(in srgb, #b45309 28%, var(--hairline));
+  border-radius: 8px;
+  background: color-mix(in srgb, #b45309 4%, var(--parchment));
+  padding: 12px;
+}
+
+.device-connect-wireless-system p:last-child {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+@media (max-width: 680px) {
+  .device-connect-wireless-preparation-header {
+    display: grid;
+  }
+
+  .device-connect-wireless-state {
+    justify-self: start;
+  }
+
+  .device-connect-wireless-header-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .device-connect-wireless-credentials {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .device-connect-wireless-credentials > .ui-btn {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 480px) {
+  .device-connect-wireless-credentials {
+    grid-template-columns: 1fr;
+  }
+
+  .device-connect-wireless-credentials > .ui-btn {
+    grid-column: auto;
+  }
+}

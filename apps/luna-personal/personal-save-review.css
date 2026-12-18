@@ -1,0 +1,41 @@
+.save-review[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(900px, 90vw);
+  max-height: 85vh;
+  overflow: hidden;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.save-review h2 { margin: 0; flex-shrink: 0; }
+.save-review p { margin: 0; flex-shrink: 0; }
+.save-review .save-review-root {
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #181818;
+  border: 1px solid #333;
+  font-size: 13px;
+  color: #ccc;
+}
+.save-review .save-review-count { font-size: 13.5px; color: #d4d4d4; }
+.save-review ul {
+  list-style: none;
+  padding-inline-start: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  min-height: 0;
+  overflow: auto;
+}
+.save-review li {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #191919;
+  border: 1px solid #2f2f2f;
+  font-size: 13.5px;
+}
+.save-review label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+.save-review details { flex-shrink: 0; max-height: 28vh; overflow: auto; }
+.save-review details ul { margin-top: 8px; }
+.save-review .row { justify-content: flex-end; flex-shrink: 0; margin: 4px 0 0; }

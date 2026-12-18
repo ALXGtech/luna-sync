@@ -1,0 +1,56 @@
+{
+  "id": "luna-ultra",
+  "name": "Luna Ultra",
+  "vendor": "Insta360",
+  "protocol": "insta360",
+  "mediaCapabilities": { "delete": true },
+  "defaultHost": "192.168.42.1",
+  "httpPort": 80,
+  "controlPort": 6666,
+  "wifi": {
+    "autoJoin": true,
+    "ssidIncludes": ["luna"]
+  },
+  "mock": {
+    "host": "127.0.0.1",
+    "httpPort": 18080,
+    "tcpPort": 6666,
+    "udpPort": 19001,
+    "rateMbps": 30
+  },
+  "bluetooth": {
+    "scanServiceUuids": ["0000be80-0000-1000-8000-00805f9b34fb"],
+    "optionalServiceUuids": [
+      "0000be80-0000-1000-8000-00805f9b34fb"
+    ],
+    "serviceUuid": "0000be80-0000-1000-8000-00805f9b34fb",
+    "writeCharacteristicUuid": "0000be81-0000-1000-8000-00805f9b34fb",
+    "notifyCharacteristicUuid": "0000be82-0000-1000-8000-00805f9b34fb",
+    "wakePayloadHex": ""
+  },
+  "storages": [
+    {
+      "id": "storage_internal",
+      "label": "内置存储",
+      "path": "/storage_internal/DCIM/",
+      "default": true
+    },
+    {
+      "id": "sdcard",
+      "label": "SD 卡",
+      "path": "/DCIM/",
+      "default": false
+    }
+  ],
+  "watermarkStyles": [
+    { "value": "luna_ultra_cn", "label": "中文", "videoFileName": "ic_watermark_luna_ultra_cn", "imageFileName": "ic_watermark_luna_ultra_image_cn" },
+    { "value": "luna_ultra", "label": "标准", "videoFileName": "ic_watermark_luna_ultra", "imageFileName": "ic_watermark_luna_ultra_image" }
+  ],
+  "lut": {
+    "restore": {
+      "fileName": "Luna_I-Log_to_Rec709_BT1886_s65_v2.cube",
+      "label": "I-Log 转 Rec.709",
+      "description": "Luna Ultra 官方 I-Log 还原 LUT"
+    }
+  }
+}

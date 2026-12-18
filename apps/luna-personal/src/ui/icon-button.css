@@ -1,0 +1,95 @@
+/* ==========================================
+   Luna AI Cut — 通用 UI 组件样式
+   所有 Input / Button / IconButton 等公共组件样式集中于此
+   ========================================== */
+
+/* ---------- IconButton 组件 ---------- */
+.ui-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  border: 0;
+  box-sizing: border-box;
+  font-family: inherit;
+  transition:
+    transform 140ms ease,
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.ui-icon-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ui-icon-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.ui-icon-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue) 42%, transparent);
+  outline-offset: 2px;
+}
+
+/* circle — 默认圆形按钮 */
+.ui-icon-btn-circle {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(210, 210, 215, 0.64);
+  color: var(--ink);
+}
+
+/* circle.light — 深色背景上的圆形按钮 */
+.ui-icon-btn-light {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+/* outline — 带边框圆形图标按钮 */
+.ui-icon-btn-outline {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--blue);
+  background: transparent;
+  color: var(--blue);
+}
+
+/* ghost — 透明圆形图标按钮 */
+.ui-icon-btn-ghost {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* nav — 顶栏紧凑图标按钮 */
+.ui-icon-btn-nav {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--parchment);
+  color: var(--muted);
+}
+
+.ui-icon-btn-nav:hover:not(:disabled) {
+  background: #e8e8ed;
+  color: var(--ink);
+}
+
+/* 尺寸 */
+.ui-icon-btn-compact {
+  width: 28px;
+  height: 28px;
+}
+
+.ui-icon-btn-mini {
+  width: 24px;
+  height: 24px;
+}

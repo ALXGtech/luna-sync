@@ -1,0 +1,54 @@
+import { useEffect, useState } from 'react'
+import { Dialog, Accordion } from '../ui'
+import { MarkdownViewer } from '../ui/MarkdownViewer'
+import type { ReleaseNoteItem } from '../shared/types'
+
+interface ReleaseNotesDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  latestVersion?: string
+  latestReleaseNotes?: string
+}
+
+export function ReleaseNotesDialog({ open, onOpenChange, latestVersion, latestReleaseNotes }: ReleaseNotesDialogProps) {
+  const [notes, setNotes] = useState<ReleaseNoteItem[]>([])
+
+  useEffect(() => {
+    if (open) {
+      window.luna.listReleaseNotes().then(setNotes).catch(() => setNotes([]))
+    }
+  }, [open])
+
+  return (
+    <Dialog
+      bodyClassName="release-notes-body"
+      open={open}
+      onOpenChange={onOpenChange}
+      title="更新说明"
+      className="release-notes-dialog-content"
+    >
+      {latestReleaseNotes && (
+        <Accordion
+          title={`v${latestVersion ?? '?'}（最新）`}
+          defaultOpen={true}
+          headerClassName="release-notes-accordion-header"
+        >
+          <MarkdownViewer content={latestReleaseNotes} />
+        </Accordion>
+      )}
+      {notes.map((note, i) => (
+        <Accordion
+          key={note.version}
+          title={`v${note.version}`}
+          defaultOpen={!latestReleaseNotes && i === 0}
+          headerClassName="release-notes-accordion-header"
+        >
+          <MarkdownViewer content={note.content} />
+        </Accordion>
+      ))}
+      {!latestReleaseNotes && notes.length === 0 && (
+        <p className="release-notes-empty">暂无更新说明</p>
+      )}
+    </Dialog>
+  )
+}

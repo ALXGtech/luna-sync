@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+.personal/
+.npm-cache/
+native/vcam/build/
+native/launcher/build/
+release/
+*.log
+*.tsbuildinfo

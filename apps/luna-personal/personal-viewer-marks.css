@@ -1,0 +1,6 @@
+dialog .view .clip-actions { z-index:2; }
+dialog:not(.player-full) .view .clip-actions button { opacity:1; pointer-events:auto; }
+dialog[data-source] .clip-actions button:focus-visible { outline:2px solid #7cc0ff; outline-offset:2px; }
+dialog.player-full .view .clip-actions button { opacity:0; pointer-events:none; transition:opacity .18s ease; }
+dialog.player-full.hud-visible .view .clip-actions button,
+dialog.player-full .view .clip-actions:focus-within button { opacity:1; pointer-events:auto; }

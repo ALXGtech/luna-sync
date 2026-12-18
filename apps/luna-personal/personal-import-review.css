@@ -1,0 +1,11 @@
+dialog.import-review[open] {display:flex;flex-direction:column;gap:12px;width:min(960px,92vw);max-height:88vh;overflow:hidden;box-sizing:border-box}
+.import-review h2 {margin:0}
+.import-review-note {margin:0;font-size:13px;color:#bbb;flex-shrink:0}
+.import-review .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:10px;overflow:auto;min-height:0;padding:3px;align-content:start}
+.import-review .card .file-caption {align-items:flex-start}
+.import-review .card .file-caption .gallery-icon {margin-top:2px}
+.import-review .card .file-caption span {white-space:normal;overflow-wrap:anywhere;line-height:1.25}
+.import-review .restore-source {display:inline-block;margin-top:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600;line-height:1.25;padding:2px 7px;border-radius:999px;border:1px solid #444;background:#2a2a2a;color:#ccc}
+.import-review .restore-source[data-source=recycle] {background:#173d31;border-color:#45b884;color:#a7f3d0}
+.import-review .restore-source[data-source=camera] {background:#3e3118;border-color:#c99b44;color:#fde6a8}
+.import-review .row {justify-content:flex-end;flex-shrink:0}

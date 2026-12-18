@@ -1,0 +1,52 @@
+.wifi-pair-trigger { display:inline-flex; align-items:center; gap:.6em; max-width:100%; min-width:240px; min-height:38px; }
+.wifi-pair-menu { z-index:20; background:Canvas; color:CanvasText; border:1px solid GrayText; border-radius:.4rem; max-width:var(--radix-select-content-available-width); }
+.wifi-pair-menu .ui-select-viewport { max-height:min(10rem,var(--radix-select-content-available-height)); overflow-y:auto; }
+.wifi-pair-menu .ui-select-item { box-sizing:border-box; height:2rem; display:flex; align-items:center; gap:.5em; padding:0 .65rem; white-space:nowrap; }
+.wifi-pair-menu .ui-select-item[data-highlighted] { background:Highlight; color:HighlightText; outline:none; }
+
+.wifi-settings-panel { display:grid; gap:14px; }
+.wifi-settings-panel > h3 { margin:0; font-size:17px; }
+.wifi-status-line { margin:0; padding:8px 12px; border-radius:7px; background:#1b1b1b; border-left:3px solid #666; font-size:14px; color:#d8d8d8; }
+.wifi-status-line[data-state=saved] { background:#18271f; border-left-color:#54d78d; color:#d2f5df; }
+.wifi-notes:empty { display:none; }
+.wifi-notes p { margin:0 0 6px; font-size:13px; color:#f2c97d; }
+.wifi-group { display:grid; gap:8px; }
+.wifi-divider { padding-top:14px; border-top:1px solid #333; }
+.wifi-group-label { font-size:13px; font-weight:600; color:#b8c0c8; letter-spacing:.01em; }
+.wifi-group-hint { font-size:12.5px; color:#9a9a9a; line-height:1.4; }
+.wifi-control-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+.wifi-select-slot { flex:0 1 auto; min-width:0; }
+.wifi-draft-hint { color:#9ed0ff; font-size:12.5px; }
+.wifi-draft-hint[hidden] { display:none; }
+.wifi-option-item { display:grid; gap:2px; padding:4px 0; }
+.wifi-option-item label { display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:14px; }
+.wifi-option-item small { margin-left:22px; font-size:12.5px; color:#9a9a9a; line-height:1.35; }
+
+.wifi-steps { list-style:none; margin:0 0 14px; padding:0; display:grid; gap:8px; }
+.wifi-steps li { display:grid; grid-template-columns:26px minmax(0,1fr); align-items:start; gap:10px; padding:9px 12px; border-radius:8px; border:1px solid #343434; background:#1a1a1a; }
+.wifi-steps li strong { display:block; font-size:14px; font-weight:600; color:#d8d8d8; line-height:1.3; }
+.wifi-steps li small { display:block; margin-top:2px; font-size:12.5px; color:#9d9d9d; line-height:1.4; }
+.wifi-steps .step-badge { width:24px; height:24px; border-radius:50%; display:grid; place-items:center; font-size:12.5px; font-weight:700; background:#2c2c2c; color:#b8b8b8; border:1px solid #4a4a4a; }
+.wifi-steps li[data-state=active] { border-color:#689fd6; background:#1c2530; }
+.wifi-steps li[data-state=active] strong { color:#ffffff; }
+.wifi-steps li[data-state=active] small { color:#c7d7e8; }
+.wifi-steps li[data-state=active] .step-badge { background:#2a5c8f; border-color:#8fc5ff; color:#ffffff; }
+.wifi-steps li[data-state=done] { border-color:#3a6b4f; background:#18261f; }
+.wifi-steps li[data-state=done] strong { color:#c8f0d8; }
+.wifi-steps li[data-state=done] small { color:#9bc4ac; }
+.wifi-steps li[data-state=done] .step-badge { background:#24593b; border-color:#54d78d; color:#e6fff0; }
+.wifi-steps li[data-state=pending] { opacity:.78; }
+
+.wifi-first-status { margin:0 0 14px; padding:9px 12px; border-radius:7px; background:#262626; border-left:3px solid #8fc5ff; color:#e8eff6; font-size:13.5px; line-height:1.45; }
+.wifi-first-form { display:grid; gap:14px; }
+.wifi-first-form .wifi-field { display:grid; gap:6px; margin:0; }
+.wifi-first-form .wifi-field > span { font-size:13.5px; font-weight:500; color:#d4d4d4; }
+.wifi-first-form select,
+.wifi-first-form input[type=text] { width:100%; margin:0; padding:9px 12px; min-height:40px; border-radius:7px; border:1px solid #4a4a4a; background:#161616; color:#f2f2f2; }
+.wifi-first-form select:focus-visible,
+.wifi-first-form input[type=text]:focus-visible { outline:2px solid #8fc5ff; outline-offset:1px; border-color:#8fc5ff; }
+.wifi-first-form select:disabled,
+.wifi-first-form input[type=text]:disabled { background:#232323; color:#9a9a9a; border-color:#363636; opacity:1; cursor:default; }
+.wifi-first-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:2px; }
+.wifi-first-actions button { min-height:40px; padding:8px 16px; }
+.wifi-first-actions button[hidden] { display:none; }

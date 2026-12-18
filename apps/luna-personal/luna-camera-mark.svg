@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 260" fill="none" stroke="#f5b584" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Right-side articulated 3-axis gimbal arm & yaw collar -->
+  <path d="M110 66v15c0 9-7 15-16 17l-6 2-3 14H67l7-24 20-5V66z" fill="#35251e"/>
+  <rect x="57" y="108" width="40" height="14" rx="5" fill="#35251e"/>
+  <!-- Dual-lens Leica gimbal head (wide pill housing + right pitch motor endcap) -->
+  <rect x="14" y="16" width="122" height="52" rx="22" fill="#35251e"/>
+  <path d="M116 18v48" opacity=".6"/>
+  <!-- Recessed dual-lens optical visor -->
+  <rect x="22" y="23" width="88" height="38" rx="16" fill="#231813"/>
+  <!-- Left main 1-inch wide lens -->
+  <circle cx="46" cy="42" r="14.5" fill="#35251e"/>
+  <circle cx="46" cy="42" r="8.2"/>
+  <circle cx="42.5" cy="38.5" r="2" fill="#f5b584" stroke="none"/>
+  <!-- Right secondary telephoto lens -->
+  <circle cx="86" cy="42" r="12.5" fill="#35251e"/>
+  <circle cx="86" cy="42" r="6.8"/>
+  <circle cx="83" cy="39" r="1.7" fill="#f5b584" stroke="none"/>
+  <!-- Small top Leica/status dot between lenses -->
+  <circle cx="67" cy="29" r="2.1" fill="#f5b584" stroke="none"/>
+  <!-- Ergonomic handle body -->
+  <rect x="52" y="120" width="50" height="128" rx="18" fill="#35251e"/>
+  <!-- Detachable 2-inch horizontal OLED flip/remote screen -->
+  <rect x="34" y="127" width="86" height="44" rx="9" fill="#35251e"/>
+  <rect x="41" y="133" width="72" height="32" rx="4.5" fill="#231813"/>
+  <!-- Joystick & REC shutter button below screen -->
+  <circle cx="77" cy="189" r="7.5"/>
+  <circle cx="77" cy="209" r="4"/>
+  <!-- Modular grip base seam -->
+  <path d="M53 226h48" opacity=".75"/>
+</svg>
