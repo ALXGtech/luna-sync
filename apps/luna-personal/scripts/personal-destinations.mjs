@@ -13,12 +13,30 @@ function local(p){
   if(typeof p!=='string'||!(/^[a-z]:[\\/]/i.test(p))||p.slice(2).includes(':')||p.split(/[\\/]/).includes('..'))throw Error('Invalid local directory');
   return resolve(p);
 }
+function checkDestinationDir(requested){
+  const target=local(requested);
+  try{return checkedDir(target)}
+  catch(e){
+    if(e?.code==='ENOENT')throw Error(`Destination folder is unavailable (does not exist): ${target}`);
+    if(e?.message==='unknown')throw Error(`Destination folder path uses an unsupported symlink or junction: ${target}`);
+    throw e;
+  }
+}
+function checkProfileDir(base){
+  try{return checkedDir(base)}
+  catch(e){
+    if(e?.code==='ENOENT')throw Error('Sync profile folder is missing');
+    if(e?.message==='unknown')throw Error(`App folder path uses an unsupported symlink or junction: ${base}`);
+    throw e;
+  }
+}
+export {checkDestinationDir};
 function ensureDir(p){
   if(!stat(p)){
     if(dirname(p)===p)throw Error('Profile drive unavailable');
     ensureDir(dirname(p));mkdirSync(p,{recursive:true});
   }
-  return checkedDir(p);
+  return checkProfileDir(p);
 }
 function bindings(profile){
   const file=historyPath(profile);
@@ -136,10 +154,10 @@ export function cameraReviewJobs(base){
 export function destination(base,requested,role='archive',{existingOnly=false,allowUnbound=false}={}){
   if(!['archive','work'].includes(role))throw Error('Invalid destination role');
   base=local(base);
-  const root=checkedDir(local(requested));
+  const root=checkDestinationDir(requested);
   disjoint(base,root);
   if(existingOnly&&allowUnbound&&!stat(base))return null;
-  base=existingOnly?checkedDir(base):ensureDir(base);
+  base=existingOnly?checkProfileDir(base):ensureDir(base);
   const all=histories(base,existingOnly);
   for(const history of all)for(const row of history.rows){
     if(row.path.toLowerCase()===root.toLowerCase()){

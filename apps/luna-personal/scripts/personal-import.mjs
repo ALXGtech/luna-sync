@@ -3,20 +3,21 @@
 // Personal also requires a destination-bound receipt and durable job identity.
 // Reuse luna-import library.inspect, enqueueCamera and runCamera/claimNext for
 // digest checks, exclusive publication, source pinning and fenced timeout retry.
-import {existsSync} from 'node:fs';
+import {existsSync,lstatSync,readdirSync} from 'node:fs';
 import {networkInterfaces} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {controlledRun,queueAction,queueSnapshot,recoverDeadCameraClaims} from './personal-queue-actions.mjs';
 import {cancelSelection} from './personal-queue-cancel.mjs';
 import {review,decide} from './personal-partials.mjs';
-import {clearFinishedJobs,destination,ensureArchiveEnrolled,locateArchiveApply,locateArchiveReview,personalJobs} from './personal-destinations.mjs';
+import {checkDestinationDir,clearFinishedJobs,destination,ensureArchiveEnrolled,locateArchiveApply,locateArchiveReview,personalJobs} from './personal-destinations.mjs';
 import {favoriteProofs} from './personal-favorite-proof.mjs';
 import {findRecycledMatches,restoreFromRecycleBin} from './personal-recycle-restore.mjs';
 import {saveReview} from './personal-save-review.mjs';
 import {original} from '../../luna-import/src/index.mts';
 import {readRegisteredPhoto} from '../../luna-import/src/camera-photo.mts';
 import {cameraInterface,directory,probeInfo} from '../../luna-import/src/source.mts';
+import {marker as archiveMarker} from '../../luna-import/src/archive-identity.mts';
 import {openLibrary} from '../../luna-import/src/library.mts';
 import {changeJob,cleanupOrphanRestores,inspectQueue,listJobs} from '../../luna-import/src/downloads-queue.mts';
 import {enqueueCamera,personalDeleteCameraPaths,personalGalleryPaths,withPersonalCameraBatch} from '../../luna-import/src/downloads-worker.mts';
@@ -44,6 +45,24 @@ function cameraAddress(){
   const ips=Object.values(networkInterfaces()).flat().filter(i=>i?.family==='IPv4'&&!i.internal&&i.address.startsWith('192.168.42.'));
   if(ips.length!==1)throw Error('Expected one camera network interface');
   return ips[0].address;
+}
+function inspectUnbound(root,names){
+  const checked=checkDestinationDir(root);
+  const entries=readdirSync(checked);
+  const present=new Set();
+  for(const leaf of entries){
+    if(lstatSync(join(checked,leaf)).isSymbolicLink())throw Error('Redirected entry');
+    present.add(leaf.normalize('NFKC').toLowerCase());
+  }
+  if(present.has(archiveMarker.toLowerCase()))throw Error('Archive history unavailable');
+  const validNames=names.filter(original);
+  const counts=new Map();
+  for(const n of validNames){const k=n.normalize('NFKC').toLowerCase();counts.set(k,(counts.get(k)??0)+1)}
+  const newNames=validNames.filter(n=>{
+    const k=n.normalize('NFKC').toLowerCase();
+    return counts.get(k)===1&&!present.has(k);
+  });
+  return {state:'Ready',newNames,restoreNames:[]};
 }
 async function inspect({profile,root},names){
   const media=resolveMediaKey(profile);
@@ -273,7 +292,7 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
     const [pin,subset,...reviewed]=inspect?[]:names,selection=inspect?names:reviewed;
     const check=async address=>{
       const source=current?await reviewedCamera(selection,address,signal):undefined;
-      const reviewRoute=destination(profile,root,role,{existingOnly:true});
+      const reviewRoute=destination(profile,root,role,{existingOnly:true,allowUnbound:true});
       const review=await saveReview(profile,root,selection,resolveMediaKey(reviewRoute?.profile),source);
       signal?.throwIfAborted();
       if(inspect)return emit(review);
@@ -288,14 +307,30 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
     return check(ownedAddress);
   }
   else if(action==='inspect'&&role==='archive'&&root){
-    try{emit(await inspect(destination(profile,root,role,{existingOnly:true}),names))}
-    catch{emit({state:'Unavailable',newNames:[],restoreNames:[]})}
+    try{
+      const route=destination(profile,root,role,{existingOnly:true,allowUnbound:true});
+      emit(route?await inspect(route,names):inspectUnbound(root,names));
+    }catch{emit({state:'Unavailable',newNames:[],restoreNames:[]})}
   }else if((action==='save'&&['archive','work'].includes(role)||['restore','new'].includes(action)&&role==='archive')&&root){
     if(action==='save')recoverDeadCameraClaims(profile);
     const wantLrv=names[0]==='--save-lrv';if(wantLrv)names.shift();
     const resumePaused=names[0]==='--resume-paused';if(resumePaused)names.shift();
     if(names.some(n=>!original(n))||new Set(names.map(n=>n.toLowerCase())).size!==names.length)throw Error('Expected distinct camera originals');
-    const route=names.length&&destination(profile,root,role,{existingOnly:action!=='save'});
+    let route=null;
+    if(names.length){
+      if(action==='new'){
+        const existing=destination(profile,root,role,{existingOnly:true,allowUnbound:true});
+        if(existing){
+          route=existing;
+        }else{
+          const checked=checkDestinationDir(root);
+          if(existsSync(join(checked,archiveMarker)))throw Error('Archive history unavailable');
+          route=destination(profile,root,role,{existingOnly:false});
+        }
+      }else{
+        route=destination(profile,root,role,{existingOnly:action!=='save'});
+      }
+    }
     if(names.length&&action!=='save'){
       const scan=await inspect(route,names),allowed=action==='restore'?scan.restoreNames:scan.newNames;
       if(names.some(n=>!allowed.includes(n)))throw Error('Selection no longer eligible');

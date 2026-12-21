@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.1 (2026-12-21) - First-Run Sync Hotfix
+
+- **Fix batch Save on fresh installs and new folders:** selecting multiple clips in `Camera Gallery` and clicking `Save to PC/NAS` no longer fails with `Save failed: PC/NAS destination folder is unavailable` before a folder has been bound for the first time.
+- **Fix `Download new files` on fresh folders:** `PC/NAS Gallery` now enables `Download new`, `Inspect New`, and automatic new-clip downloads on any clean destination folder on the first run (while still refusing folders that have a `.luna-archive-id` marker or corrupted history).
+- **Auto-create default `Videos\LunaSync` folder:** first launch now creates the default media folder automatically so `PC/NAS Gallery` opens ready to use.
+- **Clearer folder errors:** missing destination folders and unsupported symlink/junction paths now show specific messages instead of a generic unavailable error.
+
 ## v1.0.0 (2026-12-18) - Initial Public Release
 
 - **Portable Windows 10/11 x64 package:** self-contained `LunaSync-v1.0.0-win64-portable.zip` with native `LunaSync.exe` taskbar launcher, neutral default folder (`Videos\LunaSync`), portable `.personal/` profile storage, single deduplicated `ffmpeg.exe`/`ffprobe.exe`, MIT `LICENSE`, and `THIRD_PARTY_NOTICES.md`.

@@ -2,10 +2,10 @@ import {createHash} from 'node:crypto';
 import {lstat,open,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {destination} from './personal-destinations.mjs';
+import {checkDestinationDir,destination} from './personal-destinations.mjs';
 import {findRecycledMatches} from './personal-recycle-restore.mjs';
 import {archivePin,directoryIdentity,marker} from '../../luna-import/src/archive-identity.mts';
-import {checkedDir,historyPath} from '../../luna-import/src/library.mts';
+import {historyPath} from '../../luna-import/src/library.mts';
 import {listJobs} from '../../luna-import/src/downloads-queue.mts';
 import {directory} from '../../luna-import/src/source.mts';
 import {original} from '../../luna-import/src/index.mts';
@@ -22,7 +22,7 @@ async function matches(path,stat,hash){
 
 export async function saveReview(profile,root,names,media,source){
   if(!names.length||names.some(n=>!original(n))||new Set(names.map(n=>n.toLowerCase())).size!==names.length)throw Error('Expected distinct camera originals');
-  root=checkedDir(root);
+  root=checkDestinationDir(root);
   const route=destination(profile,root,'archive',{existingOnly:true,allowUnbound:true});
   const archive=()=>route?archivePin(route.profile,root):directoryIdentity(root),identity=archive();
   const files=new Map((await readdir(root)).map(n=>[n.toLowerCase(),n]));

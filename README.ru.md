@@ -15,7 +15,7 @@
 
 ## Быстрый старт
 
-1. Скачай `LunaSync-v1.0.0-win64-portable.zip` со страницы [Релизов](../../releases) и распакуй в любую папку.
+1. Скачай `LunaSync-v1.0.1-win64-portable.zip` со страницы [Релизов](../../releases) и распакуй в любую папку.
 2. Открой папку и запусти `LunaSync.exe`.
 3. Выбери папку для файлов в Settings и один раз привяжи Wi-Fi камеры.
 4. Готово, можно пользоваться.
@@ -118,7 +118,7 @@
 - Почему веб-камера работает по Wi-Fi (ограничение USB-C на `v1.2.7`): проверка железа показала, что по USB-C Luna Ultra `v1.2.7` отдаёт только `VID:PID 2E1A:1009` в режиме USB Mass Storage, без UVC веб-камеры и без RNDIS/сетевого видеопотока.
 - Антивирус и контрольные суммы: `LunaSync.exe`, `PersonalWifi.exe`, `LunaSyncVirtualCam.dll` и `LunaSyncFrameFeeder.exe` не имеют платной цифровой подписи и собраны из открытых исходников этого репозитория, поэтому SmartScreen или отдельные антивирусы могут показать предупреждение при первом запуске. Сверить архив с `SHA256SUMS` из релиза можно командой:
   ```powershell
-  Get-FileHash .\LunaSync-v1.0.0-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\LunaSync-v1.0.1-win64-portable.zip -Algorithm SHA256
   ```
 
 ## Для разработчиков

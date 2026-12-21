@@ -15,7 +15,7 @@ Windows desktop app for the Insta360 Luna Ultra. Turn on the camera, open Luna S
 
 ## Quick start
 
-1. Download `LunaSync-v1.0.0-win64-portable.zip` from [Releases](../../releases) and unpack the folder anywhere on your PC.
+1. Download `LunaSync-v1.0.1-win64-portable.zip` from [Releases](../../releases) and extract the folder anywhere on your PC.
 2. Open the folder and run `LunaSync.exe`.
 3. Pick your media folder in Settings and connect your camera Wi-Fi once.
 4. That's it, start using it.
@@ -118,7 +118,7 @@ Open the Webcam tab, click Install once, and pick `LunaSync Virtual Camera` dire
 - Why webcam mode uses Wi-Fi (USB-C limit on `v1.2.7`): hardware probing confirmed that Luna Ultra `v1.2.7` exposes `VID:PID 2E1A:1009` over USB-C as USB Mass Storage only, with no UVC webcam or RNDIS/network live-video interface.
 - Antivirus and checksums: `LunaSync.exe`, `PersonalWifi.exe`, `LunaSyncVirtualCam.dll`, and `LunaSyncFrameFeeder.exe` are unsigned binaries built from the source in this repo, so Windows SmartScreen or some antivirus tools may warn on first run. You can check your download against `SHA256SUMS` from the release:
   ```powershell
-  Get-FileHash .\LunaSync-v1.0.0-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\LunaSync-v1.0.1-win64-portable.zip -Algorithm SHA256
   ```
 
 ## For developers

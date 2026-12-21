@@ -295,6 +295,9 @@ export async function getSettings(): Promise<AppSettings> {
   const saved = stored.value
   if (!saved) {
     const defaults = defaultSettings()
+    if (defaults.personalGalleryFolder) {
+      await fs.mkdir(defaults.personalGalleryFolder, { recursive: true }).catch(() => {})
+    }
     await saveSettings(defaults)
     return defaults
   }

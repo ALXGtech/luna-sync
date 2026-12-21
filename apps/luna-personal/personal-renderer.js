@@ -93,7 +93,7 @@ window.addEventListener('pagehide',()=>{
 });
 let pageToken = 0, previewToken = 0, origin, objectUrl;
 let cameraAvailable=false;
-$('header small').textContent='Luna Sync v1.0 · by ALXGtech';
+$('header small').textContent='Luna Sync v1.0.1 · by ALXGtech';
 function button(text, action, parent) {
   const b = document.createElement('button'); b.textContent = text; b.onclick = action; parent.append(b); return b;
 }
@@ -732,7 +732,7 @@ async function gallery(local,explicit=false) {
       if(cameraAvailable&&lastSample)telemetryExpiry=setTimeout(()=>renderTelemetry(strip,lastSample,false),Math.max(0,lastSample.observedAt+freshnessMs-Date.now()));
       if(!cameraAvailable){inspection=null;for(const b of choices)b.disabled=true}
       else if(root&&!inspection){const request=inspection={};const valid=()=>pageToken===token&&inspection===request&&cameraAvailable;
-        bindImportActions(root,token,valid).catch(e=>{if(valid())message.textContent=e.message})}
+        bindImportActions(root,token,valid).catch(e=>{if(valid())message.textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'')})}
     };
     action.onclick=()=>{if(cameraAvailable||retryNumber||startupRead){disconnected=true;releaseGalleryLease()}else{disconnected=false;startFileSession(true);folderStatus()}};folderStatus();
     return bindGalleryFolder(token,path=>{root=path;folderStatus()});
@@ -775,7 +775,7 @@ async function gallery(local,explicit=false) {
     if(retryNumber){cameraView.waiting(retryNumber);return}connected(items);
     try{if(cameraFiles.size&&(await window.luna.getSettings()).personalAutoNew===true&&pageToken===token){
        const snapshot=await window.personal.inspect();if(pageToken===token&&cameraAvailable&&snapshot.auto&&snapshot.newNames.length)await submitOrder('auto',snapshot,snapshot.newNames);
-    }}catch(e){if(pageToken===token)message.textContent=e.message}
+    }}catch(e){if(pageToken===token)message.textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'')}
   } catch(error) { if (pageToken === token) {pendingConnection=undefined;releaseGalleryLease();prompt('Camera unavailable',false);message.textContent=error.message.replace(/^Error invoking remote method '[^']+': Error: /,'')} }
 }
 async function openClip(id, local, watch, reviewFile, candidateWatches) {
