@@ -7,6 +7,7 @@ import {
   buildFileCommand,
   buildStreamHello,
   inspectFrameChecksum,
+  isTcpFrameDebugEnabled,
   MEDIA_VIDEO,
   parseMediaFrame,
   parseRawResponse,
@@ -41,6 +42,10 @@ interface ExactCommand {
   requestId: number
   packet: Buffer
 }
+function logTcpFrameDebug(message: string, meta?: unknown): void {
+  if (isTcpFrameDebugEnabled()) logMainDebug(message, meta)
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -282,7 +287,7 @@ export class Insta360TcpSession {
     }
     const seq = this.sendStreamFrame('保活')
     if (seq === null) throw new Error('控制会话未打开')
-    logMainDebug('[Insta360TCP] STREAM 保活已发送', { seq })
+    logTcpFrameDebug('[Insta360TCP] STREAM keepalive sent', { seq })
   }
 
   async sendCommand(code: number, body = Buffer.alloc(0), timeoutMs = 5000): Promise<Insta360RawResponse> {
@@ -394,7 +399,7 @@ export class Insta360TcpSession {
     const packet = buildStreamHello(seq)
     socket.write(packet)
     const checksum = inspectFrameChecksum(packet)
-    logMainDebug('[Insta360TCP] STREAM 帧已发送', {
+    logTcpFrameDebug('[Insta360TCP] STREAM frame sent', {
       label,
       seq,
       frameBytes: packet.length,
@@ -404,7 +409,7 @@ export class Insta360TcpSession {
   }
 
   private onData(data: Buffer): void {
-    logMainDebug('[Insta360TCP] 收到 socket 数据', { chunkBytes: data.length, bufferedBefore: this.buffer.length })
+    logTcpFrameDebug('[Insta360TCP] socket data received', { chunkBytes: data.length, bufferedBefore: this.buffer.length })
     this.buffer = Buffer.concat([this.buffer, data])
     while (this.buffer.length >= 8) {
       const start = this.buffer.indexOf(UCD2_MAGIC)
@@ -441,7 +446,7 @@ export class Insta360TcpSession {
         continue
       }
       if (this.buffer.length < frameLen) {
-        logMainDebug('[Insta360TCP] 等待完整帧', { type, expectedBytes: frameLen, bufferedBytes: this.buffer.length })
+        logTcpFrameDebug('[Insta360TCP] waiting for full frame', { type, expectedBytes: frameLen, bufferedBytes: this.buffer.length })
         return
       }
 
@@ -450,7 +455,7 @@ export class Insta360TcpSession {
       if (type === UCD2_MEDIA) {
         const media = parseMediaFrame(frame)
         if (media?.substream === MEDIA_VIDEO && media.data.length > 0) {
-          logMainDebug('[Insta360TCP] 收到视频媒体帧', { frameBytes: media.data.length })
+          logTcpFrameDebug('[Insta360TCP] video media frame received', { frameBytes: media.data.length })
           for (const listener of this.videoListeners) listener(media.data)
         } else if (media?.substream === 0x85 && media.data.length > 0) {
           for (const listener of this.trackingListeners) listener(media.data)
@@ -467,7 +472,7 @@ export class Insta360TcpSession {
             calculated: checksum.calculated,
           })
         }
-        logMainDebug('[Insta360TCP] 收到 STREAM 帧', { seq: frame[7], frameBytes: frame.length })
+        logTcpFrameDebug('[Insta360TCP] STREAM frame received', { seq: frame[7], frameBytes: frame.length })
         continue
       }
 

@@ -26,10 +26,34 @@ uniform float uUseLut;
 uniform float uLutSize;
 uniform float uIlogBoost;
 uniform float uZebra;
+uniform float uPeaking;
+uniform float uPeakingThreshold;
+uniform vec2 uTexelSize;
 uniform float uTime;
 out vec4 outColor;
+
+float rawLuma(vec2 uv) {
+  vec3 rgb = texture(uFrame, clamp(uv, 0.0, 1.0)).rgb;
+  return dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+
 void main() {
   vec3 c = texture(uFrame, vUv).rgb;
+  float edge = 0.0;
+  if (uPeaking > 0.5) {
+    vec2 t = uTexelSize;
+    float tl = rawLuma(vUv + vec2(-t.x, -t.y));
+    float tc = rawLuma(vUv + vec2( 0.0, -t.y));
+    float tr = rawLuma(vUv + vec2( t.x, -t.y));
+    float ml = rawLuma(vUv + vec2(-t.x,  0.0));
+    float mr = rawLuma(vUv + vec2( t.x,  0.0));
+    float bl = rawLuma(vUv + vec2(-t.x,  t.y));
+    float bc = rawLuma(vUv + vec2( 0.0,  t.y));
+    float br = rawLuma(vUv + vec2( t.x,  t.y));
+    float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+    float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+    edge = length(vec2(gx, gy));
+  }
   if (uUseLut > 0.5 && uLutSize > 1.0) {
     float scale = (uLutSize - 1.0) / uLutSize;
     float offset = 0.5 / uLutSize;
@@ -39,12 +63,14 @@ void main() {
     float luma = dot(lifted, vec3(0.2126, 0.7152, 0.0722));
     c = clamp(mix(vec3(luma), lifted, 1.28), 0.0, 1.0);
   }
-  if (uZebra > 0.5) {
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    if (lum > 0.94) {
-      float stripe = mod(floor((gl_FragCoord.x + gl_FragCoord.y + uTime * 24.0) / 6.0), 2.0);
-      c = mix(vec3(0.95, 0.25, 0.25), vec3(1.0, 1.0, 1.0), stripe);
-    }
+  float postLutLum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (uPeaking > 0.5 && edge > uPeakingThreshold) {
+    float peakMix = smoothstep(uPeakingThreshold, uPeakingThreshold * 1.8, edge) * 0.9;
+    c = mix(c, vec3(0.13, 1.0, 0.40), peakMix);
+  }
+  if (uZebra > 0.5 && postLutLum > 0.94) {
+    float stripe = mod(floor((gl_FragCoord.x + gl_FragCoord.y + uTime * 24.0) / 6.0), 2.0);
+    c = mix(vec3(0.95, 0.25, 0.25), vec3(1.0, 1.0, 1.0), stripe);
   }
   outColor = vec4(c, 1.0);
 }
@@ -106,6 +132,9 @@ function createWebGl2Processor(canvas) {
     lutSize: gl.getUniformLocation(prog, 'uLutSize'),
     ilogBoost: gl.getUniformLocation(prog, 'uIlogBoost'),
     zebra: gl.getUniformLocation(prog, 'uZebra'),
+    peaking: gl.getUniformLocation(prog, 'uPeaking'),
+    peakingThreshold: gl.getUniformLocation(prog, 'uPeakingThreshold'),
+    texelSize: gl.getUniformLocation(prog, 'uTexelSize'),
     time: gl.getUniformLocation(prog, 'uTime'),
   }
   let lutSize = 0
@@ -132,7 +161,7 @@ function createWebGl2Processor(canvas) {
       useLut = false
       lutSize = 0
     },
-    render(source, width, height, { ilogBoost, zebra, timeSec }) {
+    render(source, width, height, { ilogBoost, zebra, peaking, peakingThreshold, timeSec }) {
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width
         canvas.height = height
@@ -152,6 +181,9 @@ function createWebGl2Processor(canvas) {
       gl.uniform1f(locs.lutSize, lutSize)
       gl.uniform1f(locs.ilogBoost, ilogBoost ? 1.0 : 0.0)
       gl.uniform1f(locs.zebra, zebra ? 1.0 : 0.0)
+      gl.uniform1f(locs.peaking, peaking ? 1.0 : 0.0)
+      gl.uniform1f(locs.peakingThreshold, Number.isFinite(peakingThreshold) ? peakingThreshold : 0.16)
+      gl.uniform2f(locs.texelSize, 1 / Math.max(1, width), 1 / Math.max(1, height))
       gl.uniform1f(locs.time, timeSec)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     },
@@ -263,7 +295,11 @@ export function mountLiveViewfinder(container, options = {}) {
   let lutLabel = ''
   let ilogPreviewFilter = false
   let colorAdjust = { brightness: 0, contrast: 1, saturation: 1, ilogBoost: false }
+  const PEAKING_THRESHOLDS = { low: 0.26, med: 0.16, high: 0.09 }
   let zebraEnabled = false
+  let peakingEnabled = false
+  let peakingLevel = 'med'
+  let peakingThreshold = PEAKING_THRESHOLDS.med
   let histogramEnabled = false
   let activeUrl = null
   let isMjpegMode = false
@@ -287,6 +323,8 @@ export function mountLiveViewfinder(container, options = {}) {
   let currentMjpegUrl = null
   let watchdogTimer = 0
   let watchdogResets = 0
+  let suspended = false
+  let lastStatus = null
 
   function ensureGl2() {
     if (!gl2) gl2 = createWebGl2Processor(gl2Canvas)
@@ -294,7 +332,7 @@ export function mountLiveViewfinder(container, options = {}) {
   }
 
   function needsGl2Overlay() {
-    return Boolean(lutPath || zebraEnabled || (ilogPreviewFilter && isMjpegMode))
+    return Boolean(lutPath || zebraEnabled || peakingEnabled || (ilogPreviewFilter && isMjpegMode))
   }
 
   function syncTransformAndFilter() {
@@ -394,6 +432,8 @@ export function mountLiveViewfinder(container, options = {}) {
             gl2.render(mjpegImg, w, h, {
               ilogBoost: ilogPreviewFilter && !lutPath,
               zebra: zebraEnabled,
+              peaking: peakingEnabled,
+              peakingThreshold,
               timeSec: nowMs / 1000,
             })
             gl2Canvas.hidden = false
@@ -430,6 +470,16 @@ export function mountLiveViewfinder(container, options = {}) {
 
   function setZebra(on) {
     zebraEnabled = Boolean(on)
+    syncTransformAndFilter()
+    syncAssistLoop()
+  }
+
+  function setPeaking(on, level = peakingLevel) {
+    peakingEnabled = Boolean(on)
+    if (level && Object.hasOwn(PEAKING_THRESHOLDS, level)) {
+      peakingLevel = level
+      peakingThreshold = PEAKING_THRESHOLDS[level]
+    }
     syncTransformAndFilter()
     syncAssistLoop()
   }
@@ -689,7 +739,7 @@ export function mountLiveViewfinder(container, options = {}) {
       watchdogResets = 0
       placeholder.hidden = true
       let gpuHandled = false
-      if (gpuRenderer && !zebraEnabled) {
+      if (gpuRenderer && !zebraEnabled && !peakingEnabled) {
         try {
           gpuCanvas.hidden = false
           const rendered = gpuRenderer.render(frame, w, h)
@@ -712,8 +762,14 @@ export function mountLiveViewfinder(container, options = {}) {
       }
       if (!gpuHandled) {
         gpuCanvas.hidden = true
-        if (zebraEnabled && ensureGl2()) {
-          gl2.render(frame, w, h, { ilogBoost: ilogPreviewFilter && !lutPath, zebra: true, timeSec: performance.now() / 1000 })
+        if ((zebraEnabled || peakingEnabled) && ensureGl2()) {
+          gl2.render(frame, w, h, {
+            ilogBoost: ilogPreviewFilter && !lutPath,
+            zebra: zebraEnabled,
+            peaking: peakingEnabled,
+            peakingThreshold,
+            timeSec: performance.now() / 1000,
+          })
           gl2Canvas.hidden = false
           canvas2d.hidden = true
         } else {
@@ -769,6 +825,7 @@ export function mountLiveViewfinder(container, options = {}) {
   }
 
   function startMjpegFallback(mjpegUrl) {
+    if (disposed || suspended) return
     activeUrl = mjpegUrl
     isMjpegMode = true
     placeholder.hidden = false
@@ -794,6 +851,7 @@ export function mountLiveViewfinder(container, options = {}) {
   }
 
   function startStream(url, mjpegUrl) {
+    if (disposed || suspended) return
     const hasWebCodecs = typeof globalThis.VideoDecoder === 'function' && typeof globalThis.EncodedVideoChunk === 'function'
     if ((!hasWebCodecs || !url) && mjpegUrl) {
       if (activeUrl === mjpegUrl) return
@@ -875,7 +933,7 @@ export function mountLiveViewfinder(container, options = {}) {
     }
 
     function fallbackToMjpeg() {
-      if (switchedToMjpeg || disposed || abort.signal.aborted || !currentMjpegUrl) return
+      if (switchedToMjpeg || disposed || suspended || abort.signal.aborted || !currentMjpegUrl) return
       switchedToMjpeg = true
       const fallbackUrl = currentMjpegUrl
       stopStream()
@@ -1033,7 +1091,7 @@ export function mountLiveViewfinder(container, options = {}) {
           }
         }
       } catch (err) {
-        if (!abort.signal.aborted && !disposed && !switchedToMjpeg) {
+        if (!abort.signal.aborted && !disposed && !suspended && !switchedToMjpeg) {
           placeholder.hidden = false
           placeholderMsg.textContent = err instanceof Error ? err.message : 'Stream disconnected'
         }
@@ -1044,9 +1102,13 @@ export function mountLiveViewfinder(container, options = {}) {
 
   function updateStatus(status) {
     if (!status || disposed) return
+    lastStatus = status
     lastStatusStreaming = status.state === 'streaming'
     lastStatusFps = Number(status.fps) || 0
-    if ((status.streamUrl || status.mjpegUrl) && (status.state === 'starting' || status.state === 'streaming' || status.state === 'stalled')) {
+    if (suspended) {
+      placeholder.hidden = false
+      placeholderMsg.textContent = 'Live view paused during clip review'
+    } else if ((status.streamUrl || status.mjpegUrl) && (status.state === 'starting' || status.state === 'streaming' || status.state === 'stalled')) {
       startStream(status.streamUrl, status.mjpegUrl)
     } else {
       stopStream()
@@ -1076,6 +1138,24 @@ export function mountLiveViewfinder(container, options = {}) {
     }
   }
 
+  function setSuspended(on) {
+    const next = Boolean(on)
+    if (next === suspended || disposed) return
+    suspended = next
+    if (suspended) {
+      stopStream()
+      placeholder.hidden = false
+      placeholderMsg.textContent = 'Live view paused during clip review'
+      return
+    }
+    if (lastStatus) {
+      updateStatus(lastStatus)
+    } else {
+      placeholder.hidden = false
+      placeholderMsg.textContent = placeholderText
+    }
+  }
+
   function destroy() {
     disposed = true
     clearTimeout(reticleTimer)
@@ -1090,11 +1170,13 @@ export function mountLiveViewfinder(container, options = {}) {
   return {
     el: root,
     updateStatus,
+    setSuspended,
     setGuide,
     setMirrored,
     setLut,
     setHistogram,
     setZebra,
+    setPeaking,
     setColorAdjust,
     destroy,
   }

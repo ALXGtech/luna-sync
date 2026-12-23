@@ -38,10 +38,16 @@ export function serialRequest(){
   return optionRequest(15,512);
 }
 export function optionRequest(option:11|15,id:number){
-  const header=Buffer.alloc(13);header.writeUInt32LE(11);header.writeUInt16LE(8,4);
-  header[6]=2;header.writeUInt16LE(id,7);header.writeUInt32LE(0x8000,9);
-  return packet(4,0x90,Buffer.concat([header,Buffer.from([8,option])]));
+  return optionsRequest([option],id);
 }
+export function optionsRequest(options:readonly number[],id:number){
+  if(!options.length||options.some(o=>!Number.isInteger(o)||o<0))throw Error('invalid-options');
+  const body=Buffer.concat(options.map(o=>Buffer.concat([Buffer.from([0x08]),wireVarint(o)])));
+  const header=Buffer.alloc(13);header.writeUInt32LE(body.length+9,0);header.writeUInt16LE(8,4);
+  header[6]=2;header.writeUInt16LE(id,7);header.writeUInt32LE(0x8000,9);
+  return packet(4,0x90,Buffer.concat([header,body]));
+}
+export const telemetryRequest=()=>optionsRequest([11,20,176,177,180],513);
 // Reference: diamondfsd/luna-ai-cut (MIT), rev 44e672b0b4117a449fc5128ccab1a9bf8233cfe1:
 // electron/devices/insta360/insta360DeleteCodec.ts:1-21, insta360CameraDelete.ts:9-23.
 function wireVarint(value:number){

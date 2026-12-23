@@ -3,7 +3,7 @@ import {withCameraGrant} from './camera-grant.mts';
 import type {Duplex} from 'node:stream';
 import {eligible,lrvKey,listedStill} from './index.mts';
 import {directory} from './source.mts';
-import {deleteFilesRequest,frameChecksum,greeting,listPage,pagePaths,serialRequest,optionRequest} from './catalog-wire.mts';
+import {deleteFilesRequest,frameChecksum,greeting,listPage,pagePaths,serialRequest,telemetryRequest} from './catalog-wire.mts';
 import {optionSerial,requireCameraBinding} from './net10-identity.mts';
 
 type Result={state:'ready',names:string[],serial?:string|null}|{state:'camera-error',error:string};
@@ -40,11 +40,11 @@ export function catalogConnection(connect:()=>Duplex,keepAlive=false){
   const stop=()=>{clearInterval(timer);timer=undefined};
   stream.once('close',stop);
   return {
-    async read(identify:CatalogIdentity,gallery=false){
+    async read(identify:CatalogIdentity,gallery=false,sampleBattery=gallery){
       const paths:string[]=[];
       const sample:{body?:string}={};
       const lrvs:string[]=[],photos=new Map<string,string|null>();
-      const result=await query(stream,8000,lrvs,photos,identify,wire,gallery?paths:undefined,gallery?sample:undefined);
+      const result=await query(stream,8000,lrvs,photos,identify,wire,gallery?paths:undefined,sampleBattery?sample:undefined);
       if(result.state!=='ready')throw Error(result.error);
       // AI Cut 44e672b (MIT), lunaProtocol.startKeepAlive and Insta360TcpSession.refresh:
       // one-way STREAM on this same socket. Keep the existing catalog request numbers intact.
@@ -54,6 +54,9 @@ export function catalogConnection(connect:()=>Duplex,keepAlive=false){
         stream.write(packet,error=>{if(error)stream.destroy()});
       },1500).unref();
       return {paths,battery:sample.body,names:result.names.concat([...photos.values()].filter((n):n is string=>n!==null)),lrvs,serial:result.serial??null};
+    },
+    async readTelemetry(timeoutMs=2000):Promise<{battery?:string}>{
+      return readOptionTelemetry(stream,wire,timeoutMs);
     },
     async deleteFiles(paths:readonly string[],timeoutMs=20000){
       const id=deleteId;deleteId=deleteId>=699?600:deleteId+1;
@@ -66,6 +69,40 @@ export function catalogConnection(connect:()=>Duplex,keepAlive=false){
       stream.destroy();await closed;
     }
   };
+}
+async function readOptionTelemetry(
+  stream:Duplex,
+  wire:{reader:AsyncIterator<Buffer>,pending:Buffer,greet:boolean},
+  timeoutMs:number,
+):Promise<{battery?:string}>{
+  let timer:NodeJS.Timeout|undefined;
+  const packet=telemetryRequest();
+  try{
+    timer=setTimeout(()=>stream.destroy(Error('telemetry-timeout')),timeoutMs);
+    if(wire.greet){wire.greet=false;stream.write(greeting())}
+    await new Promise<void>((resolve,reject)=>stream.write(packet,err=>err?reject(err):resolve()));
+    let pending=wire.pending;
+    async function ensure(n:number){
+      while(pending.length<n){
+        const {done,value}=await wire.reader.next();if(done)throw Error('session-closed');
+        pending=Buffer.concat([pending,value]);
+      }
+    }
+    while(true){
+      await ensure(12);
+      if(pending.toString('ascii',0,4)!=='UCD2')throw Error('invalid-frame');
+      const type=pending[6],size=pending.readUInt32LE(8);
+      if(size>1024*1024||![3,4,5].includes(type))throw Error('unsupported-frame');
+      await ensure(size+16);
+      const frame=pending.subarray(0,size+16);pending=pending.subarray(size+16);wire.pending=pending;
+      if(type!==4)continue;
+      if(size<9)throw Error('invalid-frame');
+      if(frame.readUInt16LE(15)!==513)continue;
+      if(frameChecksum(frame.subarray(0,-4))!==frame.readUInt32LE(frame.length-4))throw Error('invalid-frame');
+      if(frame.readUInt16LE(12)!==200||(frame[14]!==2&&frame[14]!==3))return {};
+      return {battery:frame.subarray(21,-4).toString('hex')};
+    }
+  }finally{clearTimeout(timer)}
 }
 async function sendDelete(stream:Duplex,wire:{reader:AsyncIterator<Buffer>,pending:Buffer,greet:boolean},
   paths:readonly string[],requestId:number,seq:number,timeoutMs:number){
@@ -102,7 +139,7 @@ async function sendDelete(stream:Duplex,wire:{reader:AsyncIterator<Buffer>,pendi
 async function query(stream:Duplex,timeoutMs:number,lrvs:string[],photos:Map<string,string|null>,identify:CatalogIdentity,
   wire:{reader:AsyncIterator<Buffer>,pending:Buffer,greet:boolean}={reader:stream[Symbol.asyncIterator](),pending:Buffer.alloc(0),greet:true},galleryPaths?:string[],sample?:{body?:string}):Promise<Result>{
   let s:Duplex|undefined, timer:NodeJS.Timeout|undefined;
-  let phase='connecting', pageNumber=0, received=0, frames=0, dynamic=false;
+  let phase='connecting', pageNumber=0, received=0, frames=0, dynamic=false, serialReplied=false;
   try {
     s=stream;
     function deadline(){clearTimeout(timer); timer=setTimeout(()=>stream.destroy(Error('catalog-timeout')),timeoutMs)}
@@ -126,7 +163,10 @@ async function query(stream:Duplex,timeoutMs:number,lrvs:string[],photos:Map<str
          if(sample&&size>=9&&size<4096&&frame.readUInt16LE(15)===513&&frame.readUInt16LE(12)===200&&(frame[14]===2||frame[14]===3)&&frameChecksum(frame.subarray(0,-4))===frame.readUInt32LE(frame.length-4)){sample.body=frame.subarray(21,-4).toString('hex');continue}
         if(size<9) throw Error('invalid-frame');
          if(frame.readUInt16LE(15)!==expected()) continue;
-         if(expected()===512 && frameChecksum(frame.subarray(0,-4))!==frame.readUInt32LE(frame.length-4))throw Error('invalid-frame');
+         if(expected()===512){
+           if(frameChecksum(frame.subarray(0,-4))!==frame.readUInt32LE(frame.length-4))throw Error('invalid-frame');
+           serialReplied=true;
+         }
         const status=frame.readUInt16LE(12);
         if(status!==200) throw Error(`status-${status}`);
         return frame.subarray(21,-4);
@@ -139,7 +179,7 @@ async function query(stream:Duplex,timeoutMs:number,lrvs:string[],photos:Map<str
     }
      async function readSerial(){deadline();stream.write(serialRequest());return optionSerial(await response(()=>512))}
      // An optional reply can be consumed while waiting for the required catalog/identity reply.
-     if(sample)stream.write(optionRequest(11,513));
+     if(sample)stream.write(telemetryRequest());
     let serial:string|null=null;
     if(typeof identify==='object'){
       serial=await readSerial();
@@ -176,7 +216,7 @@ async function query(stream:Duplex,timeoutMs:number,lrvs:string[],photos:Map<str
     if(typeof identify==='object'){
       if(pageNumber>0)return {state:'camera-error',error:'Camera gallery unavailable'};
       if(reason==='Different camera detected')return {state:'camera-error',error:reason};
-      const noReply=received===0&&(reason==='catalog-timeout'||reason==='session-closed'||!!code&&['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH'].includes(code));
+      const noReply=!serialReplied&&(reason==='catalog-timeout'||reason==='session-closed'||!!code&&['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH'].includes(code));
       return {state:'camera-error',error:noReply?'Camera did not respond':'Camera identity unconfirmed'};
     }
     const error=/^(status-\d{1,5}|catalog-timeout|session-closed|invalid-frame|unsupported-frame|unsupported-page|ambiguous-catalog|page-limit)$/.test(reason)?reason:

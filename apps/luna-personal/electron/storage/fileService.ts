@@ -8,12 +8,14 @@ import { cleanupDownloadPartial, downloadToFileWithRetry, isAbortError } from '.
 import { previewCacheDir } from './settingsService'
 import { personalViewer } from './personalViewerSession.ts'
 import { safeId, THUMB_EXT, thumbnailDir, thumbnailPathFor } from '../media/thumbnailService'
+import { loadRemoteDurations } from './remoteDurationStore.ts'
 import { logMainError, logMainInfo, logMainWarn } from '../infrastructure/loggerService'
 import { recordDownloadedFileSource } from '../media/mediaSourceManifestService'
 import { friendlyDownloadError, prepareDownloadDirectory } from '../media/downloadDirectoryService'
 import { downloadDestinationFor, findDownloadedPath } from '../media/downloadStorageService'
 import { fileOperationErrorDetails } from './fileOperationDiagnostics.ts'
 import type {
+  CachedMediaMeta,
   DownloadProgress,
   DownloadSummary,
   LunaFile,
@@ -357,6 +359,82 @@ export async function previewFile(file: LunaFile, quality?: 'original' | 'proxy'
  *
  * 这里只做轻量文件存在性检查，避免列表初始化阶段产生大量 I/O/ffprobe/缓存工作。
  */
+export const MAX_CACHED_META_NAMES = 2000
+
+const VIDEO_META_EXT_RE = /\.(?:mp4|mov|insv|lrv|m4v)$/i
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+export function thumbnailKeyForName(name: string): string {
+  const base = path.basename(String(name || ''))
+  if (/^LRV_(.+)\.lrv$/i.test(base)) {
+    return base.replace(/^LRV_/i, 'VID_').replace(/\.lrv$/i, '.mp4')
+  }
+  return base
+}
+
+export async function resolveCachedMediaMetaFromDir(
+  cacheDirPath: string,
+  names: readonly string[],
+): Promise<Record<string, CachedMediaMeta>> {
+  const result: Record<string, CachedMediaMeta> = Object.create(null)
+  if (!Array.isArray(names) || names.length === 0) return {}
+
+  const uniqueNames: string[] = []
+  const seen = new Set<string>()
+  for (const raw of names) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed || UNSAFE_OBJECT_KEYS.has(trimmed) || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    uniqueNames.push(trimmed)
+    if (uniqueNames.length >= MAX_CACHED_META_NAMES) break
+  }
+  if (uniqueNames.length === 0) return {}
+
+  const thumbDirPath = thumbnailDir(cacheDirPath)
+  const thumbFileSet = new Set<string>()
+  try {
+    const entries = await fs.readdir(thumbDirPath, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory()) thumbFileSet.add(entry.name)
+    }
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+    if (code !== 'ENOENT') {
+      logMainWarn('[cache] failed to read thumbnail directory', {
+        thumbDirPath,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  const durations = await loadRemoteDurations(cacheDirPath)
+
+  for (const name of uniqueNames) {
+    const key = thumbnailKeyForName(name)
+    const thumbName = `${safeId(key)}${THUMB_EXT}`
+    const thumbnailUrl = thumbFileSet.has(thumbName)
+      ? pathToFileURL(path.join(thumbDirPath, thumbName)).toString()
+      : null
+    let duration: number | null = null
+    if (VIDEO_META_EXT_RE.test(key)) {
+      const candidate = durations.get(key) ?? durations.get(name)
+      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+        duration = candidate
+      }
+    }
+    result[name] = { thumbnailUrl, duration }
+  }
+  return { ...result }
+}
+
+export async function resolveCachedMediaMeta(
+  names: readonly string[],
+): Promise<Record<string, CachedMediaMeta>> {
+  if (!Array.isArray(names) || names.length === 0) return {}
+  return resolveCachedMediaMetaFromDir(await previewCacheDir(), names)
+}
+
 export async function resolveLocalThumbnails(files: LunaFile[], localResourcesDirs: string | string[]): Promise<void> {
   if (files.length === 0) return
   const cacheDir = await previewCacheDir()
@@ -372,6 +450,8 @@ export async function resolveLocalThumbnails(files: LunaFile[], localResourcesDi
     }
   } catch { /* thumbnails 目录可能还不存在 */ }
 
+  const durations = await loadRemoteDurations(cacheDir)
+
   for (const file of files) {
     // --- 下载目录中已存在 ---
     try {
@@ -384,10 +464,15 @@ export async function resolveLocalThumbnails(files: LunaFile[], localResourcesDi
     } catch { /* not in download dir */ }
 
     // --- 检查已生成的缩略图 ---
-    const thumbName = `${safeId(file.downloadName || file.name)}${THUMB_EXT}`
+    const thumbKey = file.downloadName || file.name
+    const thumbName = `${safeId(thumbKey)}${THUMB_EXT}`
     if (thumbFileSet.has(thumbName)) {
-      const thumbPath = thumbnailPathFor(cacheDir, file.downloadName || file.name)
+      const thumbPath = thumbnailPathFor(cacheDir, thumbKey)
       file.thumbnailUrl = localThumbnailUrl(thumbPath)
+    }
+    if (file.duration == null && (file.kind === 'video' || file.kind === 'lrv' || /\.(?:mp4|mov|insv|lrv)$/i.test(file.name))) {
+      const dur = durations.get(thumbKey)
+      if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) file.duration = dur
     }
   }
 }

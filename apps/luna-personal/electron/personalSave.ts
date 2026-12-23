@@ -7,6 +7,7 @@ import {get as httpGet} from 'node:http'
 import {pathToFileURL} from 'node:url'
 import {randomUUID} from 'node:crypto'
 import {beginFramePreview,openCameraPreviewUrl} from './media/personalFramePreview'
+import {cameraTelemetryInfo} from './devices/insta360/lunaBleCodec'
 const origins=new Map<string,string>()
 let revision=0
 export function indexOriginals(files:{id:string,name:string,sourceUrl?:string}[]) {
@@ -39,21 +40,57 @@ function pauseTransfer(id:JobId){
     proc.send({type:'pause',id,token},err=>{if(err)closed()});
   });
 }
-type Owner={sender:WebContents,proc:ChildProcess,readonly busy:boolean,request:(args:string[])=>Promise<unknown>,stop:()=>void}
+type Owner={sender:WebContents,proc:ChildProcess,readonly busy:boolean,request:(args:string[])=>Promise<unknown>,requestTelemetry:()=>Promise<unknown>,stop:()=>void}
 let owner:Owner|undefined
 export function openPersonalOwner(address:string,sender:WebContents,lost:()=>void){
   if(owner)throw Error('Camera busy');
   const proc=spawn(process.env.LUNA_PERSONAL_NODE||'node',[join(app.getAppPath(),'scripts/personal-import.mjs'),'file-owner',address],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});watchWorker(proc);
-  let pending:{reportProgress:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void}|undefined;
-  const stop=()=>{if(owner!==session)return;owner=undefined;sender.removeListener('destroyed',stop);pending?.reject(Error('Camera disconnected'));pending=undefined;if(proc.connected)proc.send({type:'stop'},()=>{})};
+  let pending:{reportProgress:boolean,isTelemetry:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void}|undefined;
+  let telemetryDone:Promise<void>|null=null;
+  let waitingUser=false;
+  const stop=()=>{if(owner!==session)return;owner=undefined;waitingUser=false;telemetryDone=null;sender.removeListener('destroyed',stop);pending?.reject(Error('Camera disconnected'));pending=undefined;if(proc.connected)proc.send({type:'stop'},()=>{})};
   const failed=()=>{if(owner===session){stop();lost()}};
-  const session:Owner={proc,sender,stop,get busy(){return !!pending},request(args){return new Promise((resolve,reject)=>{
-    if(owner!==session||pending)return reject(Error('Camera busy or disconnected'));
-    pending={reportProgress:!['save-review','camera-review','camera-delete-apply','camera-delete-check'].includes(args[0]),resolve,reject};proc.send({type:'operation',args},err=>{if(err)failed()});
-  })}};
+  const dispatch=(args:string[],isTelemetry:boolean)=>new Promise<unknown>((resolve,reject)=>{
+    pending={reportProgress:!isTelemetry&&!['save-review','camera-review','camera-delete-apply','camera-delete-check'].includes(args[0]),isTelemetry,resolve,reject};
+    proc.send({type:'operation',args},err=>{if(err)failed()});
+  });
+  const session:Owner={
+    proc,
+    sender,
+    stop,
+    get busy(){return Boolean((pending&&!pending.isTelemetry)||waitingUser)},
+    async request(args){
+      if(owner!==session)throw Error('Camera busy or disconnected');
+      if(pending?.isTelemetry&&telemetryDone&&!waitingUser){
+        waitingUser=true;
+        try{await telemetryDone}finally{waitingUser=false}
+      }
+      if(owner!==session||pending||waitingUser)throw Error('Camera busy or disconnected');
+      return dispatch(args,false);
+    },
+    requestTelemetry(){
+      if(owner!==session||pending||waitingUser)return Promise.resolve(null);
+      const p=dispatch(['telemetry'],true);
+      const settled=p.then(()=>undefined,()=>undefined);
+      telemetryDone=settled;
+      void settled.then(()=>{if(telemetryDone===settled)telemetryDone=null});
+      return p;
+    },
+  };
   owner=session;sender.once('destroyed',stop);proc.once('error',failed);proc.once('exit',failed);proc.once('disconnect',failed);
   proc.on('message',(msg:any)=>{if(owner!==session)return;
     if(msg?.type==='lost'){failed();return}
+    if(msg?.type==='telemetry'&&typeof msg.battery==='string'&&!sender.isDestroyed()){
+      try{
+        const info=cameraTelemetryInfo(Buffer.from(msg.battery,'hex'));
+        if(info.camera||info.remote||info.storage)sender.send('personal:telemetry',{...info,observedAt:Date.now()});
+      }catch{/* Optional sample. */}
+      return;
+    }
+    if(msg?.type==='camera-delete-progress'&&!sender.isDestroyed()){
+      sender.send('personal:cameraDeleteProgress',{phase:msg.phase,done:msg.done,total:msg.total,name:msg.name});
+      return;
+    }
     if(msg?.type==='progress'&&pending?.reportProgress&&!sender.isDestroyed())sender.send('personal:progress',msg.value);
     if(msg?.type==='done'&&pending){const op=pending;pending=undefined;if(msg.error)op.reject(Error(msg.error));else op.resolve(msg.result)}
   });return session;

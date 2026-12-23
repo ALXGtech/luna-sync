@@ -15,12 +15,22 @@ const medium=p=>p.split('/')[1];
 const isInternalMedia=m=>typeof m==='string'&&m.endsWith('-internal');
 const JOURNAL_FILE='camera-delete-journal.json';
 
-function fileDigestMatches(filePath,expectedBytes,expectedSha256){
-  if(!Number.isSafeInteger(expectedBytes)||expectedBytes<0||!/^[a-f0-9]{64}$/.test(String(expectedSha256)))return false;
+export function fileStatPin(filePath,expectedBytes){
+  if(!Number.isSafeInteger(expectedBytes)||expectedBytes<0)return null;
   try{
     const st=lstatSync(filePath,{bigint:true});
-    if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(expectedBytes))return false;
-    const pin=`${st.dev}:${st.ino}:${st.birthtimeNs}:${st.size}:${st.ctimeNs}:${st.mtimeNs}`;
+    if(!st.isFile()||st.nlink!==1n||st.size!==BigInt(expectedBytes))return null;
+    return `${st.dev}:${st.ino}:${st.birthtimeNs}:${st.size}:${st.ctimeNs}:${st.mtimeNs}`;
+  }catch{return null}
+}
+
+export function verifyArchiveDigest(filePath,expectedBytes,expectedSha256,cachedPins){
+  if(!Number.isSafeInteger(expectedBytes)||expectedBytes<0||!/^[a-f0-9]{64}$/.test(String(expectedSha256)))return false;
+  const pin=fileStatPin(filePath,expectedBytes);
+  if(!pin)return false;
+  const cacheKey=`${filePath}\0${expectedSha256}`;
+  if(cachedPins&&cachedPins[cacheKey]===pin)return true;
+  try{
     const fd=openSync(filePath,'r');
     try{
       const fst=fstatSync(fd,{bigint:true});
@@ -32,8 +42,10 @@ function fileDigestMatches(filePath,expectedBytes,expectedSha256){
         total+=n;hash.update(buf.subarray(0,n));
       }
       const after=lstatSync(filePath,{bigint:true});
-      return hash.digest('hex')===expectedSha256&&
+      const ok=hash.digest('hex')===expectedSha256&&after.isFile()&&after.nlink===1n&&
         `${after.dev}:${after.ino}:${after.birthtimeNs}:${after.size}:${after.ctimeNs}:${after.mtimeNs}`===pin;
+      if(ok&&cachedPins)cachedPins[cacheKey]=pin;
+      return ok;
     }finally{closeSync(fd)}
   }catch{return false}
 }
@@ -96,7 +108,7 @@ export function buildReconcileScene({serial,revision,inventory,probes,volume='st
   };
 }
 
-export function buildCameraReviewState({profile,root,serial,revision,inventory,marks,selection,probes,cascadeProven=false,presentOnly=false,allowUnsavedManual=false}){
+export function buildCameraReviewState({profile,root,serial,revision,inventory,marks,selection,probes,cascadeProven=false,presentOnly=false,allowUnsavedManual=false,cachedPins,onProgress}){
   const rawTags=new Map(marks.filter(m=>pathOk(m.path)).map(m=>[m.path,m.favorite===true]));
   const paths=Array.isArray(inventory)?inventory.filter(pathOk):[...rawTags.keys()];
   const present=new Set(paths);
@@ -110,42 +122,52 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
   const origins=[];
   const verifiedSet=new Set();
   const probeMap=probes&&typeof probes==='object'?probes:{};
+  const verifiedPins=cachedPins&&typeof cachedPins==='object'?{...cachedPins}:{};
 
   if(serial&&root)try{
     const route=destination(profile,root,'archive',{existingOnly:true});
+    archive.root=route.root;
     const db=new DatabaseSync(historyPath(route.profile),{readOnly:true});
     try{
       db.exec('PRAGMA busy_timeout=5000');
       const receipt=db.prepare('SELECT bytes,sha256 FROM receipts WHERE role=? AND media=? AND source=? AND name=?');
       const hasCompanionTable=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companion_receipts'").get();
       const compStmt=hasCompanionTable?db.prepare('SELECT name,source,bytes,sha256 FROM companion_receipts WHERE media=? AND original=?'):null;
-      for(const [source,runs] of Map.groupBy(jobs.filter(j=>j.root===route.root&&j.role==='archive'&&isInternalMedia(j.media)&&
-        j.cameraSerial===serial&&j.state==='Verified'&&j.source===directory+j.name),j=>j.source)){
-        if(runs.length!==1)continue;
-        const [j]=runs,r=receipt.get('archive',j.media,source,j.name);
-        if(!r||r.bytes!==j.bytes||r.bytes!==j.sourceBytes||r.sha256!==j.sha256||!/^[a-f0-9]{64}$/.test(r.sha256))continue;
-        const live=probeMap[source];
-        const liveVersion=typeof live?.version==='string'&&live.version.trim()?live.version:'';
-        const versionMatches=Boolean(liveVersion&&live.size===r.bytes&&j.version===liveVersion);
-        // If live camera probe matches the pinned job version+bytes AND reopened archive file matches bytes+sha256,
-        // the original copy is proven. Otherwise map with empty version (presence-only, never eligible to delete).
-        archive.copies.push({source,version:versionMatches?liveVersion:'',target:j.name});
-        if(versionMatches&&fileDigestMatches(join(route.root,j.name),r.bytes,r.sha256)){
-          verifiedSet.add(source);
-          origins.push({camera:serial,media:medium(source),revision,source,version:liveVersion,bytes:r.bytes,sha256:r.sha256});
-          if(compStmt){
-            const comp=compStmt.get(j.media,j.name);
-            if(comp&&typeof comp.source==='string'&&pathOk(comp.source)&&/^[a-f0-9]{64}$/.test(String(comp.sha256))){
-              const compLive=probeMap[comp.source];
-              const compVersion=typeof compLive?.version==='string'&&compLive.version.trim()?compLive.version:'';
-              const compOk=Boolean(compVersion&&compLive.size===comp.bytes);
-              archive.copies.push({source:comp.source,version:compOk?compVersion:'',target:comp.name});
-              if(compOk&&fileDigestMatches(join(route.root,comp.name),comp.bytes,comp.sha256)){
-                verifiedSet.add(comp.source);
-                origins.push({camera:serial,media:medium(comp.source),revision,source:comp.source,version:compVersion,bytes:comp.bytes,sha256:comp.sha256});
+      const verifiedGroups=[...Map.groupBy(jobs.filter(j=>j.root===route.root&&j.role==='archive'&&isInternalMedia(j.media)&&
+        j.cameraSerial===serial&&j.state==='Verified'&&j.source===directory+j.name),j=>j.source)];
+      let checked=0;
+      const total=verifiedGroups.length;
+      for(const [source,runs] of verifiedGroups){
+        const groupName=runs[0]?.name??posix.basename(source);
+        try{
+          if(runs.length!==1)continue;
+          const [j]=runs,r=receipt.get('archive',j.media,source,j.name);
+          if(!r||r.bytes!==j.bytes||r.bytes!==j.sourceBytes||r.sha256!==j.sha256||!/^[a-f0-9]{64}$/.test(r.sha256))continue;
+          const live=probeMap[source];
+          const liveVersion=typeof live?.version==='string'&&live.version.trim()?live.version:'';
+          const versionMatches=Boolean(liveVersion&&live.size===r.bytes&&j.version===liveVersion);
+          // If live camera probe matches the pinned job version+bytes AND reopened archive file matches bytes+sha256,
+          // the original copy is proven. Otherwise map with empty version (presence-only, never eligible to delete).
+          archive.copies.push({source,version:versionMatches?liveVersion:'',target:j.name});
+          if(versionMatches&&verifyArchiveDigest(join(route.root,j.name),r.bytes,r.sha256,verifiedPins)){
+            verifiedSet.add(source);
+            origins.push({camera:serial,media:medium(source),revision,source,version:liveVersion,bytes:r.bytes,sha256:r.sha256});
+            if(compStmt){
+              const comp=compStmt.get(j.media,j.name);
+              if(comp&&typeof comp.source==='string'&&pathOk(comp.source)&&/^[a-f0-9]{64}$/.test(String(comp.sha256))){
+                const compLive=probeMap[comp.source];
+                const compVersion=typeof compLive?.version==='string'&&compLive.version.trim()?compLive.version:'';
+                const compOk=Boolean(compVersion&&compLive.size===comp.bytes);
+                archive.copies.push({source:comp.source,version:compOk?compVersion:'',target:comp.name});
+                if(compOk&&verifyArchiveDigest(join(route.root,comp.name),comp.bytes,comp.sha256,verifiedPins)){
+                  verifiedSet.add(comp.source);
+                  origins.push({camera:serial,media:medium(comp.source),revision,source:comp.source,version:compVersion,bytes:comp.bytes,sha256:comp.sha256});
+                }
               }
             }
           }
+        }finally{
+          onProgress?.({phase:'review',done:++checked,total,name:groupName});
         }
       }
       archive.complete=true;
@@ -181,7 +203,7 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
       working:{root:'',complete:false,copies:[]},
       archive,
     };
-    const ev=collectCameraReview(scene,volSelection);
+    const ev=collectCameraReview(scene,volSelection,verifiedPins);
     evidences.push(ev);
     scenes.push({volume,scene,selection:volSelection,evidence:ev});
   }
@@ -196,6 +218,8 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
     eligible,
     requestedEligible,
     scenes,
+    verifiedPins,
+    probes:probeMap,
   };
 }
 
@@ -244,7 +268,7 @@ export function checkCameraDeleteJournal({profile,journalId,freshScene}){
 
 // D04/D05 live execution: rechecks full consent before first command, writes durable
 // intent journal before every path, rechecks remaining items mid-batch, never auto-retries.
-export async function executeCameraDelete({profile,priorState,freshState,rescanMid,deleteOne,rescanFinal}){
+export async function executeCameraDelete({profile,priorState,freshState,rescanMid,deleteOne,rescanFinal,onProgress}){
   const activeVolumes=priorState.scenes.filter(s=>s.evidence.summary.rows.some(r=>!r.reasons.length&&r.requested&&!/\.lrv$/i.test(r.path)));
   if(activeVolumes.length!==1)throw Error('Expected one verified camera storage volume for deletion');
   const priorVol=activeVolumes[0];
@@ -252,7 +276,7 @@ export async function executeCameraDelete({profile,priorState,freshState,rescanM
   if(!freshVol)return {state:'Review again',report:personalCameraReviewFromState(freshState)};
 
   const sim=simulateCameraReview(snapshot(priorVol.evidence),freshVol.scene,
-    priorVol.evidence.summary.rows.filter(r=>!r.reasons.length&&r.requested).length,true);
+    priorVol.evidence.summary.rows.filter(r=>!r.reasons.length&&r.requested).length,true,priorState.verifiedPins);
   if(sim.state==='Review again'){
     return {state:'Review again',report:personalCameraReviewFromState(freshState)};
   }
@@ -282,6 +306,7 @@ export async function executeCameraDelete({profile,priorState,freshState,rescanM
     }
     journal.attempted.push(target.path);
     writeJournalAtomic(profile,journal);
+    onProgress?.({phase:'delete',done:i+1,total:requested.length,name:posix.basename(target.path)});
     try{
       await deleteOne(target.path);
     }catch(error){

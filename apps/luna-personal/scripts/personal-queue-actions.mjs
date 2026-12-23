@@ -199,7 +199,7 @@ export async function queueAction(base,action,ids,emit,localAddress,signal){
       if(route.role==='archive'&&result.state==='Verified')ensureArchiveEnrolled(route.profile,route.root);
       return {...result,id:ids[0],name:job.name};
     }
-    if(job.state==='Blocked'&&job.reason==='Camera did not respond'){
+    if(job.state==='Blocked'&&job.intent==='New'&&job.bytes==null&&(job.reason==='Camera did not respond'||job.reason==='Camera identity unconfirmed')){
       const req={origin:job.cameraOrigin,media:job.media,archive:route.root,work:route.root,role:route.role,name:job.name,jobId:job.id,retryIdentityTimeout:true,...(localAddress?{localAddress}:{})};
       const result=await controlledRun(route.profile,req,route.displayId,({token,id,...event})=>emit({...event,id:route.displayId(id),name:job.name}),runCamera,process,signal);
       if(route.role==='archive'&&result.state==='Verified')ensureArchiveEnrolled(route.profile,route.root);

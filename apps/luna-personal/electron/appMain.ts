@@ -19,7 +19,7 @@ import {
 } from './storage/fileService'
 import { DEFAULT_HOST, LunaClient } from './devices/insta360/lunaProtocol'
 import {parseLunaFilePaths} from './devices/insta360/lunaMediaIndex'
-import {cameraBatteryPercent} from './devices/insta360/lunaBleCodec'
+import {cameraTelemetryInfo,type CameraTelemetrySample} from './devices/insta360/lunaBleCodec'
 import { GoUltraClient } from './devices/go-ultra/protocol'
 import { LunaUltraProtocol, GoUltraProtocol } from './devices/common/deviceProtocols'
 import { DEFAULT_DEVICE, GO_ULTRA_DEVICE, assertDeviceConnectionSupported, deviceDefinitionFor } from './devices/definitions/deviceDefaults'
@@ -349,7 +349,7 @@ app.on('activate', () => {
 
 import { registerPersonalSave,runOrphanRestoreCleanup,indexOriginals,attachCameraFavoriteProofs } from './personalSave'
 import { personalCacheBudget } from './storage/cacheBudgetService'
-import { stopPersonalLiveOnQuit } from './live/personalLiveService'
+import { getPersonalLiveStatus, stopPersonalLiveOnQuit } from './live/personalLiveService'
 import { CatalogSizes } from './personalCatalogSizes'
 import { indexFrameCamera } from './media/personalFramePreview'
 import { registerPersonalWifi } from './personalWifi'
@@ -517,14 +517,17 @@ function registerIpc(): void {
   }
   ipcMain.handle('luna:listFiles', (_event, host?:string, storageId?:string)=>listCatalog(host,storageId))
   registerPersonalWifi(async(address,verify,signal,read)=>{
-    let telemetry:{camera:{level:number},observedAt:number}|null=null
+    let telemetry:CameraTelemetrySample|null=null
     const page=await read() as {paths:string[],battery?:string,serial:string};signal.throwIfAborted()
-    if(page.battery)try{const level=cameraBatteryPercent(Buffer.from(page.battery,'hex'));if(level!==null)telemetry={camera:{level},observedAt:Date.now()}}catch{/* Optional sample. */}
+    if(page.battery)try{const info=cameraTelemetryInfo(Buffer.from(page.battery,'hex'));if(info.camera||info.remote||info.storage)telemetry={...info,observedAt:Date.now()}}catch{/* Optional sample. */}
     const files=await listCatalog('192.168.42.1','all',true,{verify,signal,paths:async()=>page.paths})
     const scoped=files.map(file=>({...file,cameraSerial:page.serial}))
     if(page.serial)await attachCameraFavoriteProofs(address,page.serial,scoped,signal).catch(()=>{})
     return {files:scoped,telemetry}
-  },()=>{catalogRequest=sizes.reset();indexOriginals([]);indexFrameCamera([])})
+  },()=>{catalogRequest=sizes.reset();indexOriginals([]);indexFrameCamera([])},()=>{
+    const st=getPersonalLiveStatus()
+    return st.state==='starting'||st.state==='streaming'||st.state==='stalled'||st.webcamActive||st.shootingActive
+  })
 
   ipcMain.handle('luna:deleteCameraFiles', () => {
     throw new Error('Camera deletion is disabled. Personal only supports a dry-run review.')

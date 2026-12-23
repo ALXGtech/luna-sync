@@ -20,7 +20,7 @@ import {cameraInterface,directory,probeInfo} from '../../luna-import/src/source.
 import {marker as archiveMarker} from '../../luna-import/src/archive-identity.mts';
 import {openLibrary} from '../../luna-import/src/library.mts';
 import {changeJob,cleanupOrphanRestores,inspectQueue,listJobs} from '../../luna-import/src/downloads-queue.mts';
-import {enqueueCamera,personalDeleteCameraPaths,personalGalleryPaths,withPersonalCameraBatch} from '../../luna-import/src/downloads-worker.mts';
+import {enqueueCamera,personalDeleteCameraPaths,personalGalleryPaths,personalReadTelemetry,withPersonalCameraBatch} from '../../luna-import/src/downloads-worker.mts';
 import {buildCameraReviewState,buildReconcileScene,checkCameraDeleteJournal,dismissCameraDeleteJournal,executeCameraDelete,readCameraDeleteJournal} from './personal-camera-review.mjs';
 import {on} from 'node:events';
 import {verificationRetry} from '../../luna-import/src/verification-retry.mts';
@@ -102,7 +102,7 @@ async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,r
         else if(state==='previously-removed'&&allowRestore&&role==='archive'){itemRestore=true}
         else if(state!=='new'){outcomes[idx]={name,state:({'previously-removed':'Previously removed',conflict:'Conflict'})[state]??'Blocked'};continue}
       }finally{lib.close()}
-      const retry=!itemRestore&&job?.state==='Blocked'&&job.reason==='Camera did not respond'&&job.cameraSerial!=null;
+      const retry=!itemRestore&&job?.state==='Blocked'&&(job.reason==='Camera did not respond'||job.reason==='Camera identity unconfirmed')&&job.cameraSerial!=null;
       const verify=!itemRestore&&job&&verificationRetry(job);
       const pinned=job?.cameraOrigin===origin&&job?.media===media&&!!job?.cameraSerial;
       const resumeTransfer=!itemRestore&&resumePaused&&pinned&&job?.state==='Transfer paused'&&!!job?.resumeToken;
@@ -203,9 +203,8 @@ async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,r
   return outcomes;
 }
 
-async function probeCameraPaths(address,inventory,targetPaths,signal){
-  const probes={};
-  if(!Array.isArray(inventory)||!inventory.length)return probes;
+function probeCandidates(inventory,targetPaths){
+  if(!Array.isArray(inventory)||!inventory.length||!Array.isArray(targetPaths)||!targetPaths.length)return [];
   const targets=new Set(targetPaths);
   const stemKey=p=>{
     const name=p.slice(p.lastIndexOf('/')+1),dot=name.lastIndexOf('.');
@@ -214,7 +213,12 @@ async function probeCameraPaths(address,inventory,targetPaths,signal){
     return (m?m[2]:base).toLowerCase();
   };
   const wantedStems=new Set([...targets].map(stemKey));
-  const candidates=inventory.filter(p=>p.startsWith(directory)&&(targets.has(p)||wantedStems.has(stemKey(p))));
+  return inventory.filter(p=>p.startsWith(directory)&&(targets.has(p)||wantedStems.has(stemKey(p))));
+}
+async function probeCameraPaths(address,inventory,targetPaths,signal){
+  const probes={};
+  const candidates=probeCandidates(inventory,targetPaths);
+  if(!candidates.length)return probes;
   for(let i=0;i<candidates.length;i+=4){
     signal?.throwIfAborted();
     await Promise.all(candidates.slice(i,i+4).map(async p=>{
@@ -371,6 +375,7 @@ async function serve(address){
   if(!process.send)throw Error('Private IPC required');
   const end=new AbortController();process.once('disconnect',()=>end.abort());
   const stop=msg=>{if(msg?.type==='stop')end.abort()};process.on('message',stop);
+  const emitDeleteProgress=ev=>{if(process.connected)process.send({type:'camera-delete-progress',...ev})};
   await withPersonalCameraBatch(async()=>{
     for await(const [msg] of on(process,'message',{signal:end.signal})){
       if(msg.type==='stop')break;
@@ -395,28 +400,50 @@ async function serve(address){
            const page=await personalGalleryPaths(address);if(!page?.serial)throw Error('Camera catalog unavailable');
            const targets=selection.mode==='selected'?selection.selected:marks.filter(m=>m.favorite===false).map(m=>m.path);
            const probes=await probeCameraPaths(address,page.paths,targets,end.signal);
-           const state=buildCameraReviewState({profile,root:root||undefined,serial:page.serial,revision,inventory:page.paths,marks,selection,probes,cascadeProven:true,allowUnsavedManual:selection.mode!=='synced'});
+           const state=buildCameraReviewState({profile,root:root||undefined,serial:page.serial,revision,inventory:page.paths,marks,selection,probes,cascadeProven:true,allowUnsavedManual:selection.mode!=='synced',onProgress:emitDeleteProgress});
            result={report:{dryRun:state.dryRun,queueChecked:state.queueChecked,root:state.root,rows:state.rows,eligible:state.eligible,requestedEligible:state.requestedEligible},state,serial:page.serial};
          }
          else if(msg.args[0]==='camera-delete-apply'){
            const [,profile,root,revStr,payloadJson]=msg.args,{marks,selection,priorState}=JSON.parse(payloadJson);
            let rev=Number(revStr);
-           const scan=async(targetPaths,presentOnly=false)=>{
+           const cachedPins={...(priorState?.verifiedPins??{})};
+           const priorProbes={...(priorState?.probes??{})};
+           const scan=async(targetPaths,presentOnly=false,singleTargetOnly=false)=>{
              const page=await personalGalleryPaths(address);if(!page?.serial)throw Error('Camera catalog unavailable');
-             const probes=await probeCameraPaths(address,page.paths,targetPaths,end.signal);
-             return buildCameraReviewState({profile,root:root||undefined,serial:page.serial,revision:rev++,inventory:page.paths,marks,selection,probes,cascadeProven:true,presentOnly,allowUnsavedManual:selection.mode!=='synced'});
+             const probeTargets=singleTargetOnly?targetPaths.slice(0,1):targetPaths;
+             const attempted=probeCandidates(page.paths,probeTargets);
+             const freshProbes=await probeCameraPaths(address,page.paths,probeTargets,end.signal);
+             let probes=freshProbes;
+             if(singleTargetOnly){
+               const present=new Set(page.paths);
+               probes={};
+               for(const [k,v] of Object.entries(priorProbes))if(present.has(k))probes[k]=v;
+               for(const k of attempted)delete probes[k];
+               Object.assign(probes,freshProbes);
+             }else{
+               for(const k of attempted)delete priorProbes[k];
+               Object.assign(priorProbes,freshProbes);
+             }
+             const next=buildCameraReviewState({
+               profile,root:root||undefined,serial:page.serial,revision:rev++,
+               inventory:page.paths,marks,selection,probes,cascadeProven:true,presentOnly,
+               allowUnsavedManual:selection.mode!=='synced',cachedPins,
+             });
+             Object.assign(cachedPins,next.verifiedPins);
+             return next;
            };
            const initialTargets=selection.mode==='selected'?selection.selected:marks.filter(m=>m.favorite===false).map(m=>m.path);
-           const freshState=await scan(initialTargets,false);
+           const freshState=await scan(initialTargets,false,false);
            const exec=await executeCameraDelete({
              profile,priorState,freshState,
-             rescanMid:rem=>scan(rem,true),
+             rescanMid:rem=>scan(rem,true,true),
              deleteOne:p=>personalDeleteCameraPaths(address,[p]),
+             onProgress:emitDeleteProgress,
              rescanFinal:async volume=>{
                try{
                  const page=await personalGalleryPaths(address);if(!page?.serial)return null;
-                 const allRows=priorState.scenes.flatMap(s=>s.evidence.summary.rows.map(r=>r.path));
-                 const probes=await probeCameraPaths(address,page.paths,allRows,end.signal);
+                 const remainingRows=priorState.scenes.flatMap(s=>s.evidence.summary.rows.map(r=>r.path)).filter(p=>page.paths.includes(p));
+                 const probes=remainingRows.length?await probeCameraPaths(address,page.paths,remainingRows,end.signal):{};
                  return buildReconcileScene({serial:page.serial,revision:rev++,inventory:page.paths,probes,volume});
                }catch{return null}
              },
@@ -443,11 +470,14 @@ async function serve(address){
              result=checkCameraDeleteJournal({profile,journalId:journalId||undefined,freshScene});
            }
          }
+         else if(msg.args[0]==='telemetry'){
+           result=await personalReadTelemetry(address);
+         }
          else await execute(msg.args,address,end.signal);
         if(process.connected)process.send({type:'done',result});
       }catch(e){if(process.connected)process.send({type:'done',error:e.message})}
     }
-  },()=>{if(process.connected)process.send({type:'lost'});end.abort()},end.signal).catch(e=>{if(!end.signal.aborted)throw e});
+  },()=>{if(process.connected)process.send({type:'lost'});end.abort()},end.signal,battery=>{if(process.connected)process.send({type:'telemetry',battery})}).catch(e=>{if(!end.signal.aborted)throw e});
   process.off('message',stop);
   if(process.connected)process.disconnect();
 }

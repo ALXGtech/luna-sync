@@ -1,12 +1,18 @@
 // Webcam Tab UI - thin adapter over shared mountLiveWorkspace.
-// Shares identical 3-zone layout, 16:9 viewfinder, unified 2D Gimbal, and bottom Camera Controls dock with Shooting.
-import { mountLiveWorkspace } from './personal-live-workspace.js'
+// Shares identical 3-zone layout, 16:9 viewfinder, assists, unified 2D Gimbal, and Auto / PRO Camera Controls dock with Shooting.
+import {
+  mountLiveWorkspace,
+  createRecFormatControls,
+  createGimbalToggle,
+} from './personal-live-workspace.js'
 
 const dismissedNetworkWarnings = new Set()
 
 export function mountWebcamTab(article, options = {}) {
-  const { liveApi, onOpenDownloads, onMessage } = options
+  const { liveApi, lunaApi, onOpenDownloads, onMessage } = options
 
+  let fmt = null
+  let formatBtn = null
   let wakeBtn = null
   let presetSelect = null
   let mirrorCheck = null
@@ -17,6 +23,7 @@ export function mountWebcamTab(article, options = {}) {
   let netBannerClose = null
   let lastNetworkAdvice = null
   let installBtn = null
+  let obsBar = null
   let obsInput = null
   let copyObsBtn = null
   let currentObsUrl = null
@@ -70,9 +77,14 @@ export function mountWebcamTab(article, options = {}) {
     }
   }
 
+  function syncFormatBtnLabel(summary) {
+    if (formatBtn) formatBtn.textContent = summary || fmt?.formatSummary() || 'Rec Format'
+  }
+
   return mountLiveWorkspace(article, {
     consumer: 'webcam',
     liveApi,
+    lunaApi,
     onOpenDownloads,
     onMessage,
     startLabel: 'Start Webcam',
@@ -80,17 +92,17 @@ export function mountWebcamTab(article, options = {}) {
     placeholderText: 'Click Start Webcam to connect to Luna Ultra live video.',
     showShutter: true,
     showRecPill: true,
-    isPhotoMode: () => false,
-    getRecordMode: () => 'video',
+    isPhotoMode: () => fmt?.isPhotoMode() ?? false,
+    getRecordMode: () => fmt?.getRecordMode() ?? 'video',
     releaseOnUnmount: false,
     onBeforeStart: () => refreshNetworkAdvice(),
     mountHudRight(container, ctx) {
       container.innerHTML =
         '<button type="button" class="wc-wake-btn" disabled title="Wake camera screen and gimbal">Wake</button>'
         + '<select class="wc-preset" aria-label="Virtual camera output preset">'
-        + '<option value="720p">720p (Native 16:9)</option><option value="1080p">1080p (Scaled 16:9)</option>'
+        + '<option value="720p">720p</option><option value="1080p">1080p</option>'
         + '</select>'
-        + '<label class="settings-check wc-mirror-out-label"><input type="checkbox" class="wc-mirror-output"> Mirror output</label>'
+        + '<label class="settings-check wc-mirror-out-label"><input type="checkbox" class="wc-mirror-output"> Mirror out</label>'
         + '<div class="wc-adj-wrap">'
         + '<button type="button" class="wc-adj-btn" aria-expanded="false" title="Adjust virtual camera output brightness, contrast, saturation and I-Log boost">Video...</button>'
         + '<div class="wc-adj-pop" hidden>'
@@ -101,6 +113,10 @@ export function mountWebcamTab(article, options = {}) {
         + '<div class="wc-adj-actions"><button type="button" class="wc-adj-reset">Reset</button><button type="button" class="wc-adj-close">Done</button></div>'
         + '</div>'
         + '</div>'
+        + '<div class="wc-format-wrap">'
+        + '<button type="button" class="wc-format-btn" aria-expanded="false" title="Camera recording mode, aspect ratio, resolution and FPS">4K 30 16:9</button>'
+        + '<div class="wc-format-pop" hidden></div>'
+        + '</div>'
         + '<span class="live-pill wc-driver-pill" data-tone="off" title="Windows DirectShow virtual camera driver status">VirtualCam: Checking...</span>'
         + '<span class="live-pill wc-net-pill" data-tone="off" hidden></span>'
         + '<button type="button" class="wc-install-driver" hidden title="Register LunaSync Virtual Camera for current user (no admin required)">Install DirectShow</button>'
@@ -108,8 +124,12 @@ export function mountWebcamTab(article, options = {}) {
       wakeBtn = container.querySelector('.wc-wake-btn')
       presetSelect = container.querySelector('.wc-preset')
       mirrorCheck = container.querySelector('.wc-mirror-output')
+      const adjWrap = container.querySelector('.wc-adj-wrap')
       const adjBtn = container.querySelector('.wc-adj-btn')
       const adjPop = container.querySelector('.wc-adj-pop')
+      const formatWrap = container.querySelector('.wc-format-wrap')
+      formatBtn = container.querySelector('.wc-format-btn')
+      const formatPop = container.querySelector('.wc-format-pop')
       const bRng = container.querySelector('.wc-b-rng')
       const cRng = container.querySelector('.wc-c-rng')
       const sRng = container.querySelector('.wc-s-rng')
@@ -122,6 +142,34 @@ export function mountWebcamTab(article, options = {}) {
       driverPill = container.querySelector('.wc-driver-pill')
       netPill = container.querySelector('.wc-net-pill')
       installBtn = container.querySelector('.wc-install-driver')
+
+      fmt = createRecFormatControls(ctx, { onChange: (summary) => syncFormatBtnLabel(summary) })
+      syncFormatBtnLabel(fmt.formatSummary())
+      const fieldSpecs = [
+        ['Mode', fmt.modeEl],
+        ['Aspect', fmt.aspectEl],
+        ['Resolution', fmt.resEl],
+        ['FPS', fmt.fpsEl],
+      ]
+      for (const [labelText, el] of fieldSpecs) {
+        const lbl = document.createElement('label')
+        lbl.className = 'live-field'
+        const span = document.createElement('span')
+        span.textContent = labelText
+        lbl.append(span, el)
+        formatPop.append(lbl)
+      }
+      const fmtActions = document.createElement('div')
+      fmtActions.className = 'wc-adj-actions'
+      const fmtCloseBtn = document.createElement('button')
+      fmtCloseBtn.type = 'button'
+      fmtCloseBtn.className = 'wc-format-close'
+      fmtCloseBtn.textContent = 'Done'
+      fmtActions.append(fmtCloseBtn)
+      formatPop.append(fmtActions)
+
+      const gimbalToggle = createGimbalToggle(ctx)
+      formatWrap.insertAdjacentElement('afterend', gimbalToggle)
 
       const hudEl = container.closest('.live-hud')
       if (hudEl && !article.querySelector('.wc-net-banner')) {
@@ -141,6 +189,29 @@ export function mountWebcamTab(article, options = {}) {
               dismissedNetworkWarnings.add(lastNetworkAdvice.status)
             }
             if (netBanner) netBanner.hidden = true
+          }
+        }
+      }
+
+      const stageBarEl = article.querySelector('.live-stage-bar')
+      if (stageBarEl && !article.querySelector('.wc-obs-bar')) {
+        obsBar = document.createElement('div')
+        obsBar.className = 'wc-obs-bar'
+        obsBar.innerHTML =
+          '<span class="dim wc-obs-label">OBS URL</span>'
+          + '<input type="text" class="wc-obs-url" readonly value="Start Webcam for OBS MPEG-TS URL" aria-label="OBS local stream URL">'
+          + '<button type="button" class="wc-copy-obs" disabled>Copy OBS URL</button>'
+        stageBarEl.insertAdjacentElement('afterend', obsBar)
+        obsInput = obsBar.querySelector('.wc-obs-url')
+        copyObsBtn = obsBar.querySelector('.wc-copy-obs')
+        copyObsBtn.onclick = async () => {
+          if (!currentObsUrl) return
+          try {
+            if (window.luna?.copyText) await window.luna.copyText(currentObsUrl)
+            else await navigator.clipboard.writeText(currentObsUrl)
+            ctx.setNote('Copied OBS stream URL to clipboard.')
+          } catch {
+            ctx.setNote('Could not copy URL.')
           }
         }
       }
@@ -178,6 +249,13 @@ export function mountWebcamTab(article, options = {}) {
         })
       }
 
+      const closePopovers = () => {
+        adjPop.hidden = true
+        adjBtn.setAttribute('aria-expanded', 'false')
+        formatPop.hidden = true
+        formatBtn.setAttribute('aria-expanded', 'false')
+      }
+
       presetSelect.onchange = pushOutputOpts
       mirrorCheck.onchange = pushOutputOpts
       bRng.oninput = paintAdjLabels
@@ -197,6 +275,7 @@ export function mountWebcamTab(article, options = {}) {
       adjBtn.onclick = (ev) => {
         ev.stopPropagation()
         const willOpen = adjPop.hidden
+        closePopovers()
         adjPop.hidden = !willOpen
         adjBtn.setAttribute('aria-expanded', String(willOpen))
       }
@@ -204,13 +283,43 @@ export function mountWebcamTab(article, options = {}) {
         adjPop.hidden = true
         adjBtn.setAttribute('aria-expanded', 'false')
       }
+      formatBtn.onclick = (ev) => {
+        ev.stopPropagation()
+        const willOpen = formatPop.hidden
+        closePopovers()
+        formatPop.hidden = !willOpen
+        formatBtn.setAttribute('aria-expanded', String(willOpen))
+      }
+      fmtCloseBtn.onclick = () => {
+        formatPop.hidden = true
+        formatBtn.setAttribute('aria-expanded', 'false')
+      }
       const onDocClick = (ev) => {
-        if (!adjPop.hidden && !container.querySelector('.wc-adj-wrap')?.contains(ev.target)) {
+        if (!adjPop.hidden && !adjWrap?.contains(ev.target)) {
           adjPop.hidden = true
           adjBtn.setAttribute('aria-expanded', 'false')
         }
+        if (!formatPop.hidden && !formatWrap?.contains(ev.target)) {
+          formatPop.hidden = true
+          formatBtn.setAttribute('aria-expanded', 'false')
+        }
+      }
+      const onDocKeydown = (ev) => {
+        if (ev.key !== 'Escape') return
+        if (!adjPop.hidden) {
+          adjPop.hidden = true
+          adjBtn.setAttribute('aria-expanded', 'false')
+          adjBtn.focus()
+          ev.preventDefault()
+        } else if (!formatPop.hidden) {
+          formatPop.hidden = true
+          formatBtn.setAttribute('aria-expanded', 'false')
+          formatBtn.focus()
+          ev.preventDefault()
+        }
       }
       document.addEventListener('click', onDocClick)
+      document.addEventListener('keydown', onDocKeydown)
 
       if (liveApi?.getWebcamOutput) {
         void liveApi.getWebcamOutput().then((opts) => {
@@ -258,29 +367,16 @@ export function mountWebcamTab(article, options = {}) {
 
       return () => {
         disposed = true
+        fmt = null
+        obsBar?.remove()
+        obsBar = null
         document.removeEventListener('click', onDocClick)
+        document.removeEventListener('keydown', onDocKeydown)
       }
     },
-    mountStageBar(container, ctx) {
-      container.innerHTML =
-        '<span class="dim live-tap-hint">LMB: Focus / Drag Auto-Track &middot; RMB Drag: Gimbal</span>'
-        + '<div class="wc-obs-inline">'
-        + '<input type="text" class="wc-obs-url" readonly value="Start Webcam for OBS MPEG-TS URL" aria-label="OBS local stream URL">'
-        + '<button type="button" class="wc-copy-obs" disabled>Copy OBS URL</button>'
-        + '</div>'
-
-      obsInput = container.querySelector('.wc-obs-url')
-      copyObsBtn = container.querySelector('.wc-copy-obs')
-      copyObsBtn.onclick = async () => {
-        if (!currentObsUrl) return
-        try {
-          if (window.luna?.copyText) await window.luna.copyText(currentObsUrl)
-          else await navigator.clipboard.writeText(currentObsUrl)
-          ctx.setNote('Copied OBS stream URL to clipboard.')
-        } catch {
-          ctx.setNote('Could not copy URL.')
-        }
-      }
+    onReadout(s, shootingMode) {
+      fmt?.applyReadout(s, shootingMode)
+      syncFormatBtnLabel(fmt?.formatSummary())
     },
     onStatus(status) {
       const active = status.webcamActive === true

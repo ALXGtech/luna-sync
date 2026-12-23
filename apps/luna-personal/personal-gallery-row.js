@@ -6,6 +6,6 @@ export function rowArtwork(watch,size,file,local,observe,signal){
   scene.className='scene gallery-scene';poster.className='gallery-poster';scene.append(poster);
   watch.querySelector('.scene').replaceWith(scene);
   if(!isGalleryVideo(file)){observe(poster,file);return}
-  function duration(seconds){const label=galleryDuration(file,seconds);if(label)scene.dataset.duration=size.dataset.duration=label}
-  duration(file.duration);observe(poster,file,local&&!galleryDuration(file,file.duration)?duration:undefined);bindScrub(scene,file,local,signal,duration);
+  function duration(seconds){const label=galleryDuration(file,seconds);if(label){file.duration=seconds;scene.dataset.duration=size.dataset.duration=label}}
+  duration(file.duration);observe(poster,file,!galleryDuration(file,file.duration)?duration:undefined);bindScrub(scene,file,local,signal,duration);
 }

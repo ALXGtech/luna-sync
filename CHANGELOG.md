@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0 (2026-12-23) - System-Wide Status & Storage Bar, Auto | PRO Dock, Focus Peaking, Webcam Parity & Unified Media Lists
+
+- **System-wide camera status bar across all 6 tabs:** live camera battery (with USB charging state and 15-20 s refresh), internal storage (`free / total GB` + fill bar), SD card state (`no SD` or capacity), unified File + Live status without breaking an active Webcam/Shooting session, and one-click Connect / Reconnect / Disconnect from any screen. Removed the duplicate battery badge from Shooting and Webcam.
+- **Redesigned `Auto | PRO` exposure dock with 1/3-stop ISO:** explicit `Auto | PRO` toggle, official 1/3-stop manual ISO (`100..6400`), extended Shutter (`1/5..1/8000`), Kelvin White Balance (`2000K..10000K`), Sharpness, `Reset to Auto`, and smart protection against conflicting Auto/Manual exposure controls.
+- **Real-time GPU Focus Peaking & full Webcam / Shooting parity:** WebGL2 `3x3` Sobel Focus Peaking (`Peak` + `Low / Med / High`, bright green overlay, monitor-only, coexists with `Zebra` and 3D `.cube` LUTs). `Webcam` now includes the same camera controls and assists as `Shooting`, including `Rec Format...` popover (`Mode`, `Aspect`, `Res`, `FPS`), `Color`, `Gimbal`, and LUTs.
+- **Built-in `Recent clips` player, `Resume last position`, and clear `REC` state in Shooting:** open `Recent clips` from the top Shooting bar to play takes at 9 speeds (`0.25x..4x`), scrub, zoom, fullscreen, or delete from camera without leaving Shooting or folding the gimbal (background live preview pauses cleanly while the dialog is open). Added a bright amber one-click `Resume last position` button (restores gimbal angle, zoom, and camera settings) and a strictly neutral-grey idle / bright blinking-red active `REC` button in both Shooting and Webcam.
+- **`Camera Gallery` parity with `PC/NAS Gallery`:** video duration badges in both `Timeline` and `List` views plus live hover scrubbing over camera videos without downloading `.lrv` files to disk.
+- **Unified `16:9` thumbnails and metadata in every list & Downloads workflow upgrades:** `Recent clips`, `Downloads`, `Inspect New` (with Photos / Videos filter toggles), `Restore deleted`, `Review Save`, `Delete from camera`, `Cancel downloads`, `Review temporary files`, and Gallery `List` view now show `16:9` thumbnails, Photo/Video icon, duration, size, and local capture time. Added marquee drag selection, `Start queued (N)` / `Resume all (N)`, and cleaner progress rows in `Downloads`, plus fast O(1) batch camera deletion and gated debug logging.
+
 ## v1.0.1 (2026-12-21) - First-Run Sync Hotfix
 
 - **Fix batch Save on fresh installs and new folders:** selecting multiple clips in `Camera Gallery` and clicking `Save to PC/NAS` no longer fails with `Save failed: PC/NAS destination folder is unavailable` before a folder has been bound for the first time.

@@ -5,7 +5,14 @@ import { bindLiveGimbalKeyboard } from './src/lib/liveGimbalKeyboard.ts'
 import { clampZoom } from './personal-live-viewfinder-math.mjs'
 
 export function mountGimbalControl(container, options = {}) {
-  const { sendCmd, liveApi, setNote, isActive = () => true } = options
+  const {
+    sendCmd,
+    liveApi,
+    setNote,
+    isActive = () => true,
+    showResumeLastPosition = false,
+    onResumeLastPosition = null,
+  } = options
 
   const panel = document.createElement('div')
   panel.className = 'panel live-gimbal-panel'
@@ -26,6 +33,9 @@ export function mountGimbalControl(container, options = {}) {
     + '<button type="button" class="gm-preset-btn" data-slot="B" title="Click to move to preset B; Shift+Click or Right-Click to save current angle">B</button>'
     + '<button type="button" class="gm-preset-btn" data-slot="C" title="Click to move to preset C; Shift+Click or Right-Click to save current angle">C</button>'
     + '</div>'
+    + (showResumeLastPosition
+      ? '<button type="button" class="gm-resume-btn" disabled title="No saved shooting position yet">Resume last position</button>'
+      : '')
     + '<div class="live-grid-2">'
     + '<label class="live-field"><span>Mode</span><select class="gm-mode">'
     + '<option value="follow">Roll Lock</option>'
@@ -59,6 +69,7 @@ export function mountGimbalControl(container, options = {}) {
   const flipBtn = panel.querySelector('.gm-flip')
   const trackBtn = panel.querySelector('.gm-track-btn')
   const presetBtns = [...panel.querySelectorAll('.gm-preset-btn')]
+  const resumeBtn = panel.querySelector('.gm-resume-btn')
   const modeEl = panel.querySelector('.gm-mode')
   const speedEl = panel.querySelector('.gm-speed')
   const angleEl = panel.querySelector('.gm-angle')
@@ -72,6 +83,8 @@ export function mountGimbalControl(container, options = {}) {
   let disposed = false
   let trackingActive = false
   let presets = { A: null, B: null, C: null }
+  let resumeSavedState = null
+  let resumeInFlight = false
 
   function paintPresets() {
     for (const btn of presetBtns) {
@@ -110,12 +123,14 @@ export function mountGimbalControl(container, options = {}) {
   }
 
   function setVector(nx, ny, sendImmediately = true) {
+    const wasMoving = Math.abs(activeVec.x) >= 0.04 || Math.abs(activeVec.y) >= 0.04 || repeatTimer !== null
     activeVec = { x: nx, y: ny }
     paintKnob(nx, ny)
     const moving = Math.abs(nx) >= 0.04 || Math.abs(ny) >= 0.04
     if (!moving) {
       stopRepeat()
       if (sendImmediately) pushStick(0, 0)
+      if (wasMoving && !disposed && isActive()) scheduleAngleRefresh(300)
       return
     }
     if (sendImmediately) pushStick(nx, ny)
@@ -170,7 +185,7 @@ export function mountGimbalControl(container, options = {}) {
   })
 
   let angleRefreshTimer = null
-  const scheduleAngleRefresh = (delayMs = 1100) => {
+  function scheduleAngleRefresh(delayMs = 1100) {
     clearTimeout(angleRefreshTimer)
     angleRefreshTimer = setTimeout(() => {
       if (!disposed && isActive()) void sendCmd({ type: 'gimbal-get-angle' })
@@ -264,6 +279,49 @@ export function mountGimbalControl(container, options = {}) {
   zoomEl.onchange = () => applyZoom(Number(zoomEl.value))
   for (const b of zoomStopBtns) b.onclick = () => applyZoom(Number(b.dataset.z))
 
+  if (resumeBtn) {
+    resumeBtn.onclick = async () => {
+      if (resumeInFlight || !isActive() || !onResumeLastPosition) return
+      resumeInFlight = true
+      resumeBtn.disabled = true
+      try {
+        await onResumeLastPosition()
+      } finally {
+        resumeInFlight = false
+        if (!disposed) {
+          resumeBtn.disabled = resumeInFlight || !(isActive() && resumeSavedState)
+        }
+      }
+    }
+  }
+
+  function formatResumeTooltip(savedState) {
+    if (!savedState) return 'No saved shooting position yet'
+    const parts = []
+    if (savedState.angle && Number.isFinite(savedState.angle.yaw) && Number.isFinite(savedState.angle.pitch)) {
+      parts.push(`Y ${savedState.angle.yaw.toFixed(0)}° P ${savedState.angle.pitch.toFixed(0)}°`)
+    }
+    const z = typeof savedState.zoom === 'number' ? savedState.zoom : savedState.settings?.zoom
+    if (typeof z === 'number' && Number.isFinite(z)) {
+      parts.push(`${z.toFixed(1)}x`)
+    }
+    const fmt = []
+    if (savedState.settings?.aspect) fmt.push(savedState.settings.aspect)
+    if (savedState.settings?.resolution) fmt.push(savedState.settings.resolution.toUpperCase())
+    if (savedState.settings?.fps) fmt.push(String(savedState.settings.fps))
+    if (fmt.length > 0) parts.push(fmt.join(' '))
+    return parts.length > 0
+      ? `Restore saved position: ${parts.join(' · ')}`
+      : 'Restore saved shooting position'
+  }
+
+  function setResumeState(savedState, active) {
+    resumeSavedState = savedState ?? null
+    if (!resumeBtn || disposed) return
+    resumeBtn.disabled = resumeInFlight || !(active && resumeSavedState)
+    resumeBtn.title = formatResumeTooltip(resumeSavedState)
+  }
+
   function setAngle(angle) {
     if (!angle || disposed) return
     angleEl.textContent = `Y ${angle.yaw.toFixed(0)}° P ${angle.pitch.toFixed(0)}°`
@@ -305,6 +363,7 @@ export function mountGimbalControl(container, options = {}) {
     el: panel,
     setAngle,
     setTrackingState,
+    setResumeState,
     syncSettings,
     getZoom: () => clampZoom(Number(zoomEl.value)),
     setHidden,

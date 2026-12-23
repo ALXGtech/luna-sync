@@ -151,19 +151,358 @@ export function buildGetOptionsRequest(optionTypes: number[]): Buffer {
   return Buffer.concat(optionTypes.map((optionType) => encodeVarintField(1, optionType)))
 }
 
+export interface CameraBatteryInfo {
+  level: number
+  charging: boolean
+}
+
 // Desktop 2d318ae: GetOptionsResp.value -> Options.battery_status -> BatteryStatus.
-export function cameraBatteryPercent(body: Buffer): number | null {
-  function field(data:Buffer, id:number, wire:number) {
-    const values=parseWireFields(data).get(id)
+// Donor: insta360-nas insta360_messages.proto:2999-3014 (BatteryInfo: 1=power_type, 2=battery_level, 3=battery_scale).
+export function cameraBatteryInfo(body: Buffer): CameraBatteryInfo | null {
+  function field(data: Buffer, id: number, wire: number) {
+    const values = parseWireFields(data).get(id)
     if (!values) return undefined
-    if (values.length!==1 || values[0].wireType!==wire) throw Error('Invalid battery option')
+    if (values.length !== 1 || values[0].wireType !== wire) throw Error('Invalid battery option')
     return values[0].value
   }
-  const options=field(body,2,2)
-  const battery=Buffer.isBuffer(options) && field(options,11,2)
+  const options = field(body, 2, 2)
+  const battery = Buffer.isBuffer(options) && field(options, 11, 2)
   if (!Buffer.isBuffer(battery)) return null
-  const level=field(battery,2,0), scale=field(battery,3,0)
-  return (scale===undefined || scale===100) && typeof level==='number' && level>=0 && level<=100 ? level : null
+  const powerType = field(battery, 1, 0)
+  const level = field(battery, 2, 0)
+  const scale = field(battery, 3, 0)
+  if ((scale !== undefined && scale !== 100) || typeof level !== 'number' || level < 0 || level > 100) return null
+  return { level, charging: powerType === 1 }
+}
+
+export function cameraBatteryPercent(body: Buffer): number | null {
+  return cameraBatteryInfo(body)?.level ?? null
+}
+
+export type StorageSlotState = 'ready' | 'no-card' | 'full' | 'invalid-format' | 'write-protected' | 'error'
+
+export interface StorageSlotInfo {
+  state: StorageSlotState
+  freeBytes: number | null
+  totalBytes: number | null
+  active: boolean
+}
+
+export interface CameraStorageInfo {
+  internal: StorageSlotInfo | null
+  sd: StorageSlotInfo | null
+  activeLocation: 'internal' | 'sd' | null
+}
+
+export interface CameraTelemetryInfo {
+  camera: CameraBatteryInfo | null
+  remote: CameraBatteryInfo | null
+  storage: CameraStorageInfo | null
+}
+
+export interface CameraTelemetrySample extends CameraTelemetryInfo {
+  observedAt: number
+}
+
+function decodeVarintBigInt(data: Uint8Array, offset: number): { value: bigint; next: number } {
+  let value = 0n
+  let shift = 0n
+  let cursor = offset
+  while (cursor < data.length && shift <= 63n) {
+    const byte = data[cursor++]
+    value |= BigInt(byte & 0x7f) << shift
+    if ((byte & 0x80) === 0) return { value, next: cursor }
+    shift += 7n
+  }
+  throw new Error('Invalid protobuf uint64 varint')
+}
+
+function bigIntToSafeNumber(value: bigint): number | null {
+  if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) return null
+  return Number(value)
+}
+
+function scanWireFieldsSoft(data: Uint8Array): Map<number, Array<{ wireType: number; value: bigint | Buffer }>> {
+  const fields = new Map<number, Array<{ wireType: number; value: bigint | Buffer }>>()
+  let offset = 0
+  while (offset < data.length) {
+    try {
+      const tag = decodeVarintBigInt(data, offset)
+      offset = tag.next
+      const fieldNumberBig = tag.value >> 3n
+      const wireType = Number(tag.value & 7n)
+      if (fieldNumberBig <= 0n || fieldNumberBig > BigInt(Number.MAX_SAFE_INTEGER)) break
+      const fieldNumber = Number(fieldNumberBig)
+
+      let value: bigint | Buffer
+      if (wireType === 0) {
+        const decoded = decodeVarintBigInt(data, offset)
+        value = decoded.value
+        offset = decoded.next
+      } else if (wireType === 1) {
+        if (offset + 8 > data.length) break
+        value = Buffer.from(data.subarray(offset, offset + 8))
+        offset += 8
+      } else if (wireType === 2) {
+        const length = decodeVarintBigInt(data, offset)
+        const lenNum = bigIntToSafeNumber(length.value)
+        offset = length.next
+        if (lenNum === null || offset + lenNum > data.length) break
+        value = Buffer.from(data.subarray(offset, offset + lenNum))
+        offset += lenNum
+      } else if (wireType === 5) {
+        if (offset + 4 > data.length) break
+        value = Buffer.from(data.subarray(offset, offset + 4))
+        offset += 4
+      } else {
+        break
+      }
+      const list = fields.get(fieldNumber) ?? []
+      list.push({ wireType, value })
+      fields.set(fieldNumber, list)
+    } catch {
+      break
+    }
+  }
+  return fields
+}
+
+function parseSingleVarint(
+  fields: Map<number, Array<{ wireType: number; value: bigint | Buffer }>>,
+  fieldNumber: number,
+): bigint | undefined {
+  const entries = fields.get(fieldNumber)
+  if (!entries || entries.length !== 1 || entries[0].wireType !== 0) return undefined
+  return typeof entries[0].value === 'bigint' ? entries[0].value : undefined
+}
+
+function mapCardState(raw: bigint): StorageSlotState {
+  switch (Number(raw)) {
+    case 0: return 'ready'
+    case 1: return 'no-card'
+    case 2: return 'full'
+    case 3: return 'invalid-format'
+    case 4: return 'write-protected'
+    default: return 'error'
+  }
+}
+
+function parseStorageStateEntry(raw: Buffer): { location: number; slot: StorageSlotInfo } | null {
+  const fields = parseWireFieldsBigInt(raw)
+  const cardStateRaw = fields.has(1) ? parseSingleVarint(fields, 1) : 0n
+  if (cardStateRaw === undefined) return null
+  const locationRaw = fields.has(4) ? parseSingleVarint(fields, 4) : 0n
+  if (locationRaw === undefined) return null
+  const state = mapCardState(cardStateRaw)
+  const location = Number(locationRaw)
+  if (state === 'no-card') {
+    return { location, slot: { state, freeBytes: null, totalBytes: null, active: false } }
+  }
+  const freeRaw = fields.has(2) ? parseSingleVarint(fields, 2) : undefined
+  const totalRaw = fields.has(3) ? parseSingleVarint(fields, 3) : undefined
+  if ((fields.has(2) && freeRaw === undefined) || (fields.has(3) && totalRaw === undefined)) return null
+  const totalNum = totalRaw !== undefined ? bigIntToSafeNumber(totalRaw) : null
+  const totalBytes = totalNum !== null && totalNum > 0 ? totalNum : null
+  let freeBytes: number | null = null
+  if (freeRaw !== undefined) {
+    const freeNum = bigIntToSafeNumber(freeRaw)
+    freeBytes = freeNum !== null && freeNum >= 0 ? freeNum : null
+  } else if (totalBytes !== null) {
+    freeBytes = 0
+  }
+  return { location, slot: { state, freeBytes, totalBytes, active: false } }
+}
+
+function parseWireFieldsBigInt(data: Uint8Array): Map<number, Array<{ wireType: number; value: bigint | Buffer }>> {
+  const fields = new Map<number, Array<{ wireType: number; value: bigint | Buffer }>>()
+  let offset = 0
+  while (offset < data.length) {
+    const tag = decodeVarintBigInt(data, offset)
+    offset = tag.next
+    const fieldNumberBig = tag.value >> 3n
+    const wireType = Number(tag.value & 7n)
+    if (fieldNumberBig <= 0n || fieldNumberBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error('Invalid protobuf field number')
+    }
+    const fieldNumber = Number(fieldNumberBig)
+
+    let value: bigint | Buffer
+    if (wireType === 0) {
+      const decoded = decodeVarintBigInt(data, offset)
+      value = decoded.value
+      offset = decoded.next
+    } else if (wireType === 1) {
+      if (offset + 8 > data.length) throw new Error('Truncated fixed64 field')
+      value = Buffer.from(data.subarray(offset, offset + 8))
+      offset += 8
+    } else if (wireType === 2) {
+      const length = decodeVarintBigInt(data, offset)
+      const lenNum = bigIntToSafeNumber(length.value)
+      offset = length.next
+      if (lenNum === null || offset + lenNum > data.length) throw new Error('Invalid length-delimited field')
+      value = Buffer.from(data.subarray(offset, offset + lenNum))
+      offset += lenNum
+    } else if (wireType === 5) {
+      if (offset + 4 > data.length) throw new Error('Truncated fixed32 field')
+      value = Buffer.from(data.subarray(offset, offset + 4))
+      offset += 4
+    } else {
+      throw new Error(`Unsupported wire type ${wireType}`)
+    }
+    const list = fields.get(fieldNumber) ?? []
+    list.push({ wireType, value })
+    fields.set(fieldNumber, list)
+  }
+  return fields
+}
+
+// Fail-soft decoder for GetOptionsResp carrying options [11, 20, 176, 177, 180].
+// Reference: insta360_messages.proto:350-400, 3471-3480, 7846-7852 (MIT).
+export function cameraTelemetryInfo(body: Buffer): CameraTelemetryInfo {
+  const empty: CameraTelemetryInfo = { camera: null, remote: null, storage: null }
+  if (!Buffer.isBuffer(body) || body.length === 0) return empty
+  let optionsBuf: Buffer | null = null
+  try {
+    const outer = parseWireFields(body)
+    const entries = outer.get(2)
+    if (!entries || entries.length !== 1 || entries[0].wireType !== 2 || !Buffer.isBuffer(entries[0].value)) {
+      return empty
+    }
+    optionsBuf = entries[0].value
+  } catch {
+    return empty
+  }
+  if (!optionsBuf || optionsBuf.length === 0) return empty
+
+  const options = scanWireFieldsSoft(optionsBuf)
+
+  let camera: CameraBatteryInfo | null = null
+  try {
+    const entries = options.get(11)
+    if (entries && entries.length === 1 && entries[0].wireType === 2 && Buffer.isBuffer(entries[0].value)) {
+      const bf = parseWireFields(entries[0].value)
+      const powerType = bf.has(1) ? (bf.get(1)?.length === 1 && bf.get(1)?.[0].wireType === 0 ? bf.get(1)?.[0].value : undefined) : undefined
+      const level = bf.has(2) ? (bf.get(2)?.length === 1 && bf.get(2)?.[0].wireType === 0 ? bf.get(2)?.[0].value : undefined) : undefined
+      const scale = bf.has(3) ? (bf.get(3)?.length === 1 && bf.get(3)?.[0].wireType === 0 ? bf.get(3)?.[0].value : undefined) : undefined
+      if (
+        (scale === undefined || scale === 100) &&
+        typeof level === 'number' &&
+        Number.isInteger(level) &&
+        level >= 0 &&
+        level <= 100 &&
+        (!bf.has(1) || typeof powerType === 'number')
+      ) {
+        camera = { level, charging: powerType === 1 }
+      }
+    }
+  } catch {
+    camera = null
+  }
+
+  // Option 180: DetachableScreenBatteryInfo (1=power_type, 2=battery_level, 3=connection_state).
+  // Accept only connected states 1=ATTACHED, 2=DETACHING, 3=DETACHED (reject 0=INIT, 4=DISCONNECTED).
+  let remote: CameraBatteryInfo | null = null
+  try {
+    const entries = options.get(180)
+    if (entries && entries.length === 1 && entries[0].wireType === 2 && Buffer.isBuffer(entries[0].value)) {
+      const rf = parseWireFields(entries[0].value)
+      const powerType = rf.has(1) ? (rf.get(1)?.length === 1 && rf.get(1)?.[0].wireType === 0 ? rf.get(1)?.[0].value : undefined) : 0
+      const levelEntry = rf.get(2)
+      const level = levelEntry?.length === 1 && levelEntry[0].wireType === 0 ? levelEntry[0].value : undefined
+      const connState = rf.has(3) ? (rf.get(3)?.length === 1 && rf.get(3)?.[0].wireType === 0 ? rf.get(3)?.[0].value : undefined) : 0
+      if (
+        (connState === 1 || connState === 2 || connState === 3) &&
+        typeof level === 'number' &&
+        Number.isInteger(level) &&
+        level >= 0 &&
+        level <= 100 &&
+        typeof powerType === 'number'
+      ) {
+        remote = { level, charging: powerType === 1 || powerType === 2 }
+      }
+    }
+  } catch {
+    remote = null
+  }
+
+  let internal: StorageSlotInfo | null = null
+  let sd: StorageSlotInfo | null = null
+  let hasList = false
+
+  const listEntries = options.get(176)
+  if (listEntries && listEntries.length > 0) {
+    for (const entry of listEntries) {
+      if (entry.wireType !== 2 || !Buffer.isBuffer(entry.value)) continue
+      try {
+        const parsed = parseStorageStateEntry(entry.value)
+        if (!parsed) continue
+        if (parsed.location === 2) {
+          internal = parsed.slot
+          hasList = true
+        } else if (parsed.location === 3) {
+          sd = parsed.slot
+          hasList = true
+        }
+      } catch {
+        // Ignore malformed individual StorageState entry without losing other telemetry.
+      }
+    }
+  }
+
+  if (!hasList) {
+    try {
+      const fallbackEntries = options.get(20)
+      if (fallbackEntries && fallbackEntries.length === 1 && fallbackEntries[0].wireType === 2 && Buffer.isBuffer(fallbackEntries[0].value)) {
+        const parsed = parseStorageStateEntry(fallbackEntries[0].value)
+        if (parsed) {
+          if (parsed.location === 3) sd = parsed.slot
+          else if (parsed.location === 2 || parsed.location === 0) internal = parsed.slot
+        }
+      }
+    } catch {
+      // Ignore malformed fallback option 20.
+    }
+  }
+
+  let activeLocation: 'internal' | 'sd' | null = null
+  try {
+    const locEntries = options.get(177)
+    if (locEntries && locEntries.length === 1 && locEntries[0].wireType === 0 && typeof locEntries[0].value === 'bigint') {
+      const loc = Number(locEntries[0].value)
+      if (loc === 2) activeLocation = 'internal'
+      else if (loc === 3) activeLocation = 'sd'
+    }
+  } catch {
+    activeLocation = null
+  }
+
+  if (hasList && internal && !sd) {
+    sd = { state: 'no-card', freeBytes: null, totalBytes: null, active: false }
+  }
+
+  let storage: CameraStorageInfo | null = null
+  if (internal || sd) {
+    if (activeLocation === 'internal' && internal) {
+      internal.active = true
+      if (sd) sd.active = false
+    } else if (activeLocation === 'sd' && sd) {
+      sd.active = true
+      if (internal) internal.active = false
+    } else if (!hasList && !activeLocation) {
+      if (internal) {
+        internal.active = true
+        activeLocation = 'internal'
+      } else if (sd) {
+        sd.active = true
+        activeLocation = 'sd'
+      }
+    } else if (internal && (!sd || sd.state === 'no-card')) {
+      internal.active = true
+    }
+    storage = { internal, sd, activeLocation }
+  }
+
+  return { camera, remote, storage }
 }
 
 export function buildCheckAuthorizationRequest(id: string): Buffer {

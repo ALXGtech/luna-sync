@@ -1,7 +1,7 @@
 {
   "name": "luna-sync",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "packageManager": "pnpm@11.1.3",
   "description": "Luna Sync by ALXGtech - Insta360 Luna Ultra desktop sync, virtual webcam and live monitor",
   "author": "ALXGtech",

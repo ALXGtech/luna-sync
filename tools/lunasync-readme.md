@@ -1,11 +1,11 @@
-# Luna Sync v1.0.1 by ALXGtech (Windows 10/11 Portable)
+# Luna Sync v1.1.0 by ALXGtech (Windows 10/11 Portable)
 
 Windows desktop app for the Insta360 Luna Ultra (tested on firmware `v1.2.7`):
-- One-click Wi-Fi connect and new-clip sync to your PC or NAS
-- Fast media player with keyboard hotkeys, 9 speeds in one click, and instant streaming straight from the camera
-- PC / NAS gallery and Downloads queue with automatic disk guard (10 GB free reserve, 200 MB thumbnail cache)
-- One-click webcam mode (`LunaSync Virtual Camera`) for Zoom, Telegram, Discord, Teams, Google Meet, or OBS
-- Live shooting monitor with mouse gimbal control, Auto-Track, zoom, `9:16 SHORTS` guide, Histogram, Zebra, and `.cube` 3D LUTs
+- System-wide camera status bar on every tab with live battery, internal storage (`free / total GB`), SD card state (`no SD` or capacity), and one-click Connect / Reconnect
+- One-click Wi-Fi connect and new-clip sync to your PC or NAS, with unified `16:9` thumbnails, duration, and size across every queue and review list
+- Fast media player with keyboard hotkeys, 9 speeds in one click, instant streaming straight from the camera, plus video duration badges and hover scrubbing in Camera Gallery
+- One-click webcam mode (`LunaSync Virtual Camera`) for Zoom, Telegram, Discord, Teams, Google Meet, or OBS, with full camera-control parity (`Auto | PRO`, `Rec Format...`, `Peak` Focus Peaking, `Color`, `Gimbal`, and LUTs)
+- Live shooting monitor with `Auto | PRO` exposure dock (1/3-stop ISO `100..6400`), real-time GPU Focus Peaking, built-in `Recent clips` player, one-click `Resume last position`, smooth mouse gimbal control, Auto-Track, zoom, and `9:16 SHORTS` guide
 
 ## Quick Start
 

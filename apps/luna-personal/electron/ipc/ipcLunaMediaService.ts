@@ -21,14 +21,16 @@ import {
   previewCacheDir,
   previewFile,
   previewLivePhoto,
+  resolveCachedMediaMeta,
   resolveExistingCache,
   resolveLocalThumbnails,
   revealFile,
+  thumbnailKeyForName,
 } from '../storage/fileService'
 import type { IpcContext } from './context'
 import { listSampleFiles } from '../media/localMedia'
 import { logMainError, logMainInfo, logMainWarn } from '../infrastructure/loggerService'
-import { directHttpEnv, enqueueThumbnailGeneration, thumbnailDir, thumbnailPathFor } from '../media/thumbnailService'
+import { consumeGeneratedDuration, directHttpEnv, enqueueThumbnailGeneration, thumbnailDir, thumbnailPathFor } from '../media/thumbnailService'
 import { downloadToFileWithRetry } from '../media/fileDownloadService'
 import { personalCacheBudget } from '../storage/cacheBudgetService'
 import { detectInsta360ILog } from '../media/iLogDetection'
@@ -41,7 +43,8 @@ import { beginFramePreview, cameraCatalogFile, framePreviewFile, frameTimes, han
 import { getFfprobePath } from '../platform/ffmpeg/pipeline'
 import { bindDeleteRows, deleteIdentity, registerLocalDelete } from '../personalLocalDelete'
 import { attachFavoriteProofs } from '../personalSave'
-import { localMp4Duration } from '../storage/localCaptureDate'
+import { localMp4Duration, remoteMp4Duration } from '../storage/localCaptureDate'
+import { getRemoteDuration, setRemoteDuration } from '../storage/remoteDurationStore.ts'
 
 function mediaKindForPath(filePath: string): LunaFile['kind'] {
   const ext = path.extname(mediaFileNameForPath(filePath)).toLowerCase()
@@ -70,12 +73,7 @@ function mediaFileNameForPath(filePath: string): string {
 
 /** LRV 文件的缩略图 key 映射为对应的 MP4 文件名，避免不同格式重复生成缩略图 */
 function thumbnailKeyFor(file: LunaFile): string {
-  const base = file.downloadName || file.name
-  // LRV_xxx.lrv → VID_xxx.mp4（与下载时的 downloadName 一致）
-  if (/^LRV_(.+)\.lrv$/i.test(base)) {
-    return base.replace(/^LRV_/i, 'VID_').replace(/\.lrv$/i, '.mp4')
-  }
-  return base
+  return thumbnailKeyForName(file.downloadName || file.name)
 }
 
 function localFileForPath(filePath: string): LunaFile {
@@ -169,6 +167,8 @@ function dragIcon(files: string[], thumbnailUrl: unknown): Electron.NativeImage 
 }
 
 export function register(ctx: IpcContext): void {
+  const scrubOwners = new WeakMap<Electron.WebContents, object>()
+  const pendingDurationTasks = new Set<string>()
   ipcMain.handle('exports:availablePath', async (_event, desiredPath: unknown) => {
     if (typeof desiredPath !== 'string' || !path.isAbsolute(desiredPath)) throw new Error('导出路径无效')
     const settings = await getSettings()
@@ -246,24 +246,50 @@ export function register(ctx: IpcContext): void {
         const thumbDir = thumbnailDir(cacheDir)
         const thumbnailKey = thumbnailKeyFor(file)
         const existingThumb = thumbnailPathFor(cacheDir, thumbnailKey)
+        const remoteUrl = file.previewUrl || sourceUrl
+        const isVideo = file.kind === 'video' || file.kind === 'lrv' || /\.(?:mp4|lrv|mov)$/i.test(file.name)
         try {
           const st = await stat(existingThumb)
           if (st.size > 200) {
             const now = new Date()
             utimes(existingThumb, now, now).catch(() => {})
+            const thumbUrl = pathToFileURL(existingThumb).toString()
+            const cachedDuration = isVideo ? await getRemoteDuration(cacheDir, thumbnailKey) : undefined
             ctx.win?.webContents.send('luna:thumbnail-ready', {
               fileId: file.id,
               fileName: file.name,
               downloadName: file.downloadName,
               cacheFilePath: null,
-              thumbnailUrl: pathToFileURL(existingThumb).toString(),
+              thumbnailUrl: thumbUrl,
+              duration: cachedDuration,
             })
+            if (isVideo && cachedDuration === undefined && !pendingDurationTasks.has(key)) {
+              pendingDurationTasks.add(key)
+              void ctx.enqueuePreviewTask(async () => {
+                try {
+                  const dur = await remoteMp4Duration(remoteUrl).catch(() => undefined)
+                  if (dur !== undefined) {
+                    await setRemoteDuration(cacheDir, thumbnailKey, dur)
+                    ctx.win?.webContents.send('luna:thumbnail-ready', {
+                      fileId: file.id,
+                      fileName: file.name,
+                      downloadName: file.downloadName,
+                      cacheFilePath: null,
+                      thumbnailUrl: thumbUrl,
+                      duration: dur,
+                    })
+                  }
+                  return dur !== undefined
+                } finally {
+                  pendingDurationTasks.delete(key)
+                }
+              }, -1).catch(() => {})
+            }
             ctx.previewCacheTasks.delete(key)
             return true
           }
         } catch { /* Thumbnail not cached yet. */ }
 
-        const remoteUrl = file.previewUrl || sourceUrl
         const remoteTask = ctx.enqueuePreviewTask(async () => {
           let thumbPath: string | null = null
           try {
@@ -293,12 +319,21 @@ export function register(ctx: IpcContext): void {
                 }
               } catch { /* Fallback unavailable; leave card without thumbnail. */ }
             }
+            let duration = thumbPath ? consumeGeneratedDuration(thumbPath) : undefined
+            if (isVideo && duration === undefined) {
+              duration = await getRemoteDuration(cacheDir, thumbnailKey)
+                ?? await remoteMp4Duration(remoteUrl).catch(() => undefined)
+            }
+            if (duration !== undefined) {
+              await setRemoteDuration(cacheDir, thumbnailKey, duration)
+            }
             ctx.win?.webContents.send('luna:thumbnail-ready', {
               fileId: file.id,
               fileName: file.name,
               downloadName: file.downloadName,
               cacheFilePath: null,
               thumbnailUrl: thumbPath ? pathToFileURL(thumbPath).toString() : null,
+              duration,
             })
             if (thumbPath) void personalCacheBudget.enforceBudget().catch(() => {})
             return thumbPath !== null
@@ -495,8 +530,41 @@ export function register(ctx: IpcContext): void {
     return thumbPath ? pathToFileURL(thumbPath).toString() : null
   })
 
+  ipcMain.handle('personal:cachedMediaMeta', async (_event, names: unknown) => {
+    if (!Array.isArray(names)) return {}
+    const validNames = names.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 2000)
+    if (validNames.length === 0) return {}
+    return resolveCachedMediaMeta(validNames)
+  })
   protocol.handle('luna-preview', handleCameraPreview)
   ipcMain.handle('personal:releasePreview', (event, source: string) => releaseCameraPreview(event.sender, source))
+  ipcMain.handle('personal:openScrubPreview', (event, id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) throw new Error('Video is not in the preview catalog')
+    const file = cameraCatalogFile(id)
+    const originalStr = file ? (file.sourceUrl || file.url) : ''
+    let validProxy = false
+    if (file && file.verifiedPreviewPair === true && /\.mp4$/i.test(file.name) && file.previewUrl && originalStr) {
+      try {
+        const proxy = new URL(file.previewUrl)
+        const original = new URL(originalStr)
+        validProxy = /^https?:$/.test(proxy.protocol)
+          && /^https?:$/.test(original.protocol)
+          && proxy.origin === original.origin
+          && proxy.href !== original.href
+          && /\.lrv$/i.test(proxy.searchParams.get('path') || proxy.pathname)
+      } catch {
+        validProxy = false
+      }
+    }
+    if (!file || !validProxy) throw new Error('Video is not in the preview catalog')
+    let scrubOwner = scrubOwners.get(event.sender)
+    if (!scrubOwner) {
+      scrubOwner = {}
+      scrubOwners.set(event.sender, scrubOwner)
+    }
+    const lease = beginFramePreview(scrubOwner)
+    return openCameraPreview(event.sender, file, lease, 'proxy')
+  })
   ipcMain.handle('luna:previewFile', async (_event, file: LunaFile, _files, quality?: 'original' | 'proxy') => {
     // Personal's file-owner already holds the control session during gallery and transfer.
     const needsLegacySession = process.env.LUNA_PERSONAL_WIFI !== '1'

@@ -10,6 +10,10 @@ export const UCD2_MSG = 0x03
 export const UCD2_MEDIA = 0x01
 export const MEDIA_VIDEO = 0x20
 
+export function isTcpFrameDebugEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.LUNA_DEBUG_TCP_FRAMES === '1'
+}
+
 export interface Insta360MediaFrame {
   substream: number
   data: Buffer

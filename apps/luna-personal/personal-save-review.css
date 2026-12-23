@@ -35,7 +35,9 @@
   border: 1px solid #2f2f2f;
   font-size: 13.5px;
 }
-.save-review label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+.save-review label { display: flex; align-items: center; gap: 9px; cursor: pointer; min-width: 0; }
+.save-review label input[type=checkbox] { flex: none; margin: 0; }
+.save-review label > .ml-row { flex: 1 1 0; width: auto; min-width: 0; }
 .save-review details { flex-shrink: 0; max-height: 28vh; overflow: auto; }
 .save-review details ul { margin-top: 8px; }
 .save-review .row { justify-content: flex-end; flex-shrink: 0; margin: 4px 0 0; }

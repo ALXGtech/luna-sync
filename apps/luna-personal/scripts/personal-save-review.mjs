@@ -44,7 +44,8 @@ export async function saveReview(profile,root,names,media,source){
       else if(j&&j.state!=='Verified'){
         state=j.state;
         const pinned=j.cameraOrigin==='http://192.168.42.1'&&j.media===media&&!!j.cameraSerial;
-        if(pinned&&(j.state==='Paused'||(j.state==='Transfer paused'&&!!j.resumeToken)))resumable=true;
+        const transientBlocked=j.state==='Blocked'&&j.intent==='New'&&j.bytes==null&&(j.reason==='Camera did not respond'||j.reason==='Camera identity unconfirmed');
+        if(pinned&&(j.state==='Paused'||(j.state==='Transfer paused'&&!!j.resumeToken)||transientBlocked))resumable=true;
       }
       else if(s){
         const proven=leaf===name&&s.isFile()&&s.nlink===1n&&r?.media===media&&r.name===name&&r.source===directory+name&&j?.state==='Verified'&&j.source===r.source&&j.version&&j.cameraSerial?.trim()&&j.sourceBytes===r.bytes&&j.bytes===r.bytes&&j.sha256===r.sha256&&s.size===BigInt(r.bytes);

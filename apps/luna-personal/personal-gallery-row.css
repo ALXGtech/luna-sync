@@ -3,5 +3,5 @@
 .gallery-scene video {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
 .personal-timeline .gallery-scene[data-duration]::after {content:attr(data-duration);position:absolute;right:3px;bottom:3px;background:#181818ce;color:white;padding:1px 4px;border-radius:3px;font:12px/1.3 system-ui;pointer-events:none}
 .gallery-scene.scrubbing::before {content:'';position:absolute;z-index:1;inset:0 auto 0 clamp(0px,var(--scrub-x),calc(100% - 1px));width:1px;background:white;box-shadow:0 0 2px black;pointer-events:none}
-.file-rows:not(.personal-timeline) small[data-duration]::after {content:' ' attr(data-duration);font-variant-numeric:tabular-nums}
-.file-rows:not(.personal-timeline) .watch small[data-duration] {white-space:normal;line-height:1.2}
+.file-rows:not(.personal-timeline) small[data-duration]::after {content:' \00b7 ' attr(data-duration);font-variant-numeric:tabular-nums;color:var(--text-secondary,#a8b0ba)}
+.file-rows:not(.personal-timeline) .watch small[data-duration] {white-space:nowrap;line-height:1.2;overflow:hidden;text-overflow:ellipsis}

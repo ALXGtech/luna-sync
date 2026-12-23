@@ -88,7 +88,7 @@ export const claimNext=queueMutation(function(profile:string,camera?:{origin:str
       // Explicit Save already re-reserved this pin. Rotate the lease in place;
       // never expose a formerly fenced row to the ordinary queue consumer.
       const job=db.prepare(`SELECT j.* FROM jobs j JOIN runs r USING(id) WHERE j.id=? AND j.name=? AND j.role=? AND j.root=? AND j.cameraOrigin=?
-        AND j.cameraSerial IS NOT NULL AND j.intent='New' AND j.state='Queued' AND r.status='Blocked' AND r.reason='Camera did not respond'
+        AND j.cameraSerial IS NOT NULL AND j.intent='New' AND j.state='Queued' AND r.status='Blocked' AND r.reason IN ('Camera did not respond','Camera identity unconfirmed')
         AND r.bytes IS NULL AND r.sha256 IS NULL AND r.checkpoint IS NULL AND r.workPart IS NULL`).get(camera.jobId??null,camera.name??null,camera.role??'archive',camera.archive,camera.origin);
       if(!job)throw Error('Job no longer eligible for retry');
       const token=randomUUID();db.prepare("UPDATE runs SET status='Claimed',reason=NULL,token=?,ownerPid=?,ownerHost=? WHERE id=?").run(token,process.pid,hostname(),job.id);

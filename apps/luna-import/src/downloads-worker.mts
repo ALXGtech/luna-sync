@@ -103,12 +103,12 @@ function cameraIdentity(r:CameraRequest){
   if(!/^[A-Za-z0-9_-]+-internal$/.test(r.media)||!r.archive||checkOrigin(r.origin)!==r.origin)throw Error('Explicit camera internal origin and archive required');
 }
 type Connector=Parameters<typeof withCatalogSession>[1];
-type Batch={busy:boolean,closed:boolean,keepAlive:boolean,address?:string,serial?:string,onLost?:()=>void,connection?:ReturnType<typeof catalogConnection>,release?:()=>Promise<void>};
+type Batch={busy:boolean,closed:boolean,keepAlive:boolean,address?:string,serial?:string,onLost?:()=>void,onTelemetry?:(batteryHex:string)=>void,lastTelemetryAt?:number,connection?:ReturnType<typeof catalogConnection>,release?:()=>Promise<void>};
 const batches=new AsyncLocalStorage<Batch>();
 // Only Personal's awaited CLI selection loop enters this scope. Local skips need no grant.
-export async function withPersonalCameraBatch<T>(work:()=>Promise<T>,onLost?:()=>void,signal?:AbortSignal){
+export async function withPersonalCameraBatch<T>(work:()=>Promise<T>,onLost?:()=>void,signal?:AbortSignal,onTelemetry?:(batteryHex:string)=>void){
   // Only the long-lived file owner supplies both loss handling and a lifetime signal.
-  const batch:Batch={busy:false,closed:false,onLost,keepAlive:!!onLost&&!!signal};
+  const batch:Batch={busy:false,closed:false,onLost,onTelemetry,keepAlive:!!onLost&&!!signal};
   const stop=()=>{batch.closed=true;void batch.connection?.close()};signal?.addEventListener('abort',stop,{once:true});
   try{return await batches.run(batch,work)}finally{
     signal?.removeEventListener('abort',stop);
@@ -123,6 +123,22 @@ async function workerGrant<T>(work:()=>Promise<T>,pipe?:string){
 export function personalGalleryPaths(address:string){
   if(!batches.getStore()?.onLost)throw Error('Camera owner required');
   return workerGrant(()=>catalog('http://192.168.42.1',async(_names,_lrvs,_serial,page)=>page,address,undefined,true,true));
+}
+export function personalReadTelemetry(address:string){
+  const batch=batches.getStore();
+  if(!batch?.onLost)throw Error('Camera owner required');
+  return workerGrant(async()=>{
+    if(!batch.release||batch.closed||!batch.connection||batch.address!==address)throw Error('Camera session unavailable');
+    try{
+      const sample=await batch.connection.readTelemetry(2500);
+      if(sample.battery)batch.lastTelemetryAt=Date.now();
+      return sample;
+    }catch(error){
+      if(batch.onLost&&!batch.closed){batch.closed=true;batch.onLost()}
+      await batch.connection.close().catch(()=>{});batch.connection=undefined;
+      throw error;
+    }
+  });
 }
 export function personalDeleteCameraPaths(address:string,paths:readonly string[]){
   const batch=batches.getStore();
@@ -146,7 +162,12 @@ async function catalog<T>(origin:string,use:(names:string[],lrvs:string[],serial
       batch.connection??=catalogConnection(()=>{const socket=connectCamera(localAddress);socket.once('close',()=>{if(!batch.closed&&batch.onLost){batch.closed=true;batch.onLost()}});return socket},batch.keepAlive);
       let page;
       try{
-        page=await batch.connection.read(identify===true&&batch.serial?{expectedSerial:batch.serial}:identify,gallery);
+        const wantBattery=gallery||(Boolean(batch.onTelemetry)&&Date.now()-(batch.lastTelemetryAt??0)>=15_000);
+        page=await batch.connection.read(identify===true&&batch.serial?{expectedSerial:batch.serial}:identify,gallery,wantBattery);
+        if(page.battery&&batch.onTelemetry){
+          batch.lastTelemetryAt=Date.now();
+          batch.onTelemetry(page.battery);
+        }
         if(batch.serial)requireCameraBinding(batch.serial,page.serial);
         if(!page.serial)throw Error('Camera identity unconfirmed');
         batch.serial=page.serial;

@@ -4,10 +4,11 @@ English | [Русский](README.ru.md) · [License (MIT)](LICENSE) · [Third-p
 
 Windows desktop app for the Insta360 Luna Ultra. Turn on the camera, open Luna Sync, and it connects over Wi-Fi on its own so you can pull your footage, review it, or use the camera as a webcam right from your PC.
 
-- One-click Wi-Fi connect and automatic sync of new clips to your PC or NAS
-- Fast media player with keyboard hotkeys, 9 playback speeds in one click, and instant streaming straight from the camera
-- One-click webcam mode for Zoom, Telegram, Discord, Teams, Google Meet, or OBS
-- Live shooting monitor with smooth mouse gimbal control, Auto-Track, zoom, framing guides, and full camera settings
+- System-wide camera status bar on every tab: live battery, internal storage (`free / total GB`), SD card state (`no SD` or capacity), and one-click Connect / Reconnect
+- One-click Wi-Fi connect and automatic sync of new clips to your PC or NAS, with unified `16:9` thumbnails, duration, and size across every list and dialog
+- Fast media player with keyboard hotkeys, 9 playback speeds in one click, instant streaming straight from the camera, plus video duration badges and hover scrubbing in Camera Gallery
+- One-click webcam mode for Zoom, Telegram, Discord, Teams, Google Meet, or OBS with full camera-control parity (`Auto | PRO`, `Rec Format...`, Focus Peaking, `Color`, `Gimbal`, and LUTs)
+- Live shooting monitor with `Auto | PRO` exposure dock (1/3-stop ISO `100..6400`), real-time GPU Focus Peaking, built-in `Recent clips` player, one-click `Resume last position`, smooth mouse gimbal control, Auto-Track, zoom, and framing guides
 
 ![Luna Sync by ALXGtech - Windows desktop app for Insta360 Luna Ultra](docs/img/banner.png)
 
@@ -15,19 +16,21 @@ Windows desktop app for the Insta360 Luna Ultra. Turn on the camera, open Luna S
 
 ## Quick start
 
-1. Download `LunaSync-v1.0.1-win64-portable.zip` from [Releases](../../releases) and extract the folder anywhere on your PC.
+1. Download `LunaSync-v1.1.0-win64-portable.zip` from [Releases](../../releases) and extract the folder anywhere on your PC.
 2. Open the folder and run `LunaSync.exe`.
-3. Pick your media folder in Settings and connect your camera Wi-Fi once.
+3. Pick your media folder in Settings (or keep the default `Videos\LunaSync`) and connect your camera Wi-Fi once.
 4. That's it, start using it.
 
 Everything works as is on Windows 10 and Windows 11, with no installer and no background services. The one thing to know about Webcam mode: because Luna Ultra streams live video over Wi-Fi, online video calls need either a wired Ethernet connection or a second USB Wi-Fi adapter so your PC stays online at the same time. File sync, media review, live camera control, and local OBS recording all work as is on a single Wi-Fi card.
 
 ## What it does
 
-### One-click Wi-Fi sync and history
+### System-wide camera bar and Wi-Fi sync
 
-- Connects to your Luna Ultra over Wi-Fi automatically when you open the app (or on one click in Camera Gallery).
+- Stays pinned across all 6 tabs with live camera battery (including USB charging status), internal storage (`free / total GB` + fill bar), SD card state (`no SD` or capacity), and one-click Connect / Reconnect / Disconnect.
+- Connects to your Luna Ultra over Wi-Fi automatically when you open the app (or on one click from any tab).
 - Copies only new clips to your PC or NAS and skips files you already saved.
+- `Inspect New` includes Photos / Videos filter toggles so you can pull only videos or only photos in one click.
 - Remembers clips you reviewed and deleted from your PC so they don't download again on the next sync.
 - Restores accidentally deleted clips from your Windows Recycle Bin first (instant, zero Wi-Fi transfer) and re-downloads from the camera only if they are gone from the bin.
 - Picks up interrupted transfers right where they stopped if Wi-Fi drops mid-download.
@@ -35,11 +38,12 @@ Everything works as is on Windows 10 and Windows 11, with no installer and no ba
 
 ![One-click sync flow: Inspect New clips, start batch download, and track verified transfer progress in Downloads](docs/img/clip-sync.webp)
 
-![Camera Gallery with live camera and remote battery meters, camera clock, list/timeline switch, and distinct warm surface](docs/img/screen-camera-gallery.png)
+![Camera Gallery with system-wide battery and storage bar, video duration badges, list/timeline switch, and distinct warm surface](docs/img/screen-camera-gallery.png)
 
-### Fast media player
+### Fast media player and Camera Gallery parity
 
 - Opens videos, large photos, and Live Photos (`LIV_*.jpg`) straight from the camera without waiting for a full copy.
+- Shows video duration badges in both Timeline and List views inside Camera Gallery, and plays live hover scrubbing over camera videos without downloading `.lrv` files to disk.
 - Puts all 9 playback speeds (`0.25x` to `4x`) on one bar so you switch speed in a single click.
 - Auto-hides controls, edge arrows, and mouse cursor in fullscreen when your mouse is idle.
 - Shows camera shooting settings (exposure, shutter range, ISO, white balance, EV, color profile) cleanly in the right sidebar, with raw tags tucked away under Technical details.
@@ -48,39 +52,44 @@ Everything works as is on Windows 10 and Windows 11, with no installer and no ba
 
 ![Media player dialog showing 16:9 video stage, 9-speed strip, transport controls, and Metadata sidebar](docs/img/screen-player.png)
 
-### PC / NAS gallery and Downloads
+### PC / NAS gallery, Downloads, and unified media lists
 
+- Every list and review dialog across the app (`Recent clips`, `Downloads`, `Inspect New`, `Restore deleted`, `Review Save`, `Delete from camera`, `Cancel downloads`, `Review temporary files`, and Gallery `List` view) displays a `16:9` thumbnail, Photo/Video icon, duration, file size, and local capture time.
 - Browse, filter, favorite, sort, or delete saved footage on your PC or network share in either List or Timeline grid view (`Small / Medium / Large` previews).
-- Track active, queued, paused, and finished transfers in Downloads with live speed, time remaining, and per-file or batch Pause, Resume, and Delete buttons.
+- Track active, queued, paused, and finished transfers in Downloads with marquee drag selection, `Start queued (N)` / `Resume all (N)` actions, live speed, time remaining, and per-file or batch Pause, Resume, and Delete buttons.
 - Keeps at least 10 GB free on your cache drive automatically and caps thumbnail cache at 200 MB.
 
-![Downloads queue with active transfer progress bar, queued/paused/verified badges, and temporary file review](docs/img/screen-downloads.png)
+![Downloads queue with system-wide camera bar, 16:9 media thumbnails, active progress bar, and queued/paused/verified badges](docs/img/screen-downloads.png)
 
 ![PC/NAS Gallery in Timeline grid view with Download new, Inspect New, and Restore deleted actions](docs/img/screen-pc-gallery.png)
 
-### One-click webcam mode
+### One-click webcam mode (full camera-control parity)
 
 Open the Webcam tab, click Install once, and pick `LunaSync Virtual Camera` directly in Telegram Desktop, Zoom, Discord, Teams, Google Meet, or OBS. It works on its own without running OBS, and also gives you a local stream URL if you'd rather pull the feed into OBS directly.
 
+- Shares the exact same camera controls and monitor assists as Shooting: `Auto | PRO` exposure dock, `Rec Format...` popover (`Mode`, `Aspect`, `Resolution`, `FPS`), `Color` (`Standard` / `I-Log` / `Dolby`), `Gimbal` panel, framing guides, `Hist`, `Zebra`, `Peak` Focus Peaking, and custom `.cube` 3D LUTs.
 - Switch between `720p` and `1080p` output and toggle `Mirror output`.
 - Open `Video...` to tweak Brightness, Contrast, Saturation, and `I-Log -> Rec.709` live color correction for your calls without affecting what the camera records.
 - Keep the webcam live in the background while you check Settings or PC/NAS Gallery.
-- Hit `REC` right inside Webcam to record full 4K or 8K footage to the camera while streaming.
+- Hit `REC` right inside Webcam (neutral grey when idle, bright blinking red while recording) to record full 4K or 8K footage to the camera while streaming.
 - Built-in network check spots whether your PC has Ethernet or a second Wi-Fi card and shows a simple dismissible heads-up on single-Wi-Fi laptops (never blocks starting the camera).
 
-![Webcam tab showing live status, output resolution preset, Video adjustments, Gimbal panel, and Camera Controls](docs/img/screen-webcam.png)
+![Webcam tab showing live status, output resolution preset, Rec Format popover, Video adjustments, Auto/PRO camera controls, and Gimbal panel](docs/img/screen-webcam.png)
 
-### Live shooting monitor and gimbal control
+### Live shooting monitor, Auto | PRO, Focus Peaking, and Recent clips
 
-- Move the gimbal smoothly by holding right-click and dragging right on the video, using the on-screen joystick, or pressing `WASD` (`R` to recenter, `L` to level).
-- Save and recall 3 gimbal angle presets (`A / B / C`) and adjust zoom (`1x` to `15x`) right inside the Gimbal panel.
-- Left-click anywhere on the image to tap-focus, or left-drag a box around a subject to lock `Auto-Track` on the camera.
-- Toggle `9:16 SHORTS`, Rule of Thirds, and Crosshair framing guides, live Histogram, Zebra highlights, and custom `.cube` 3D LUT previews.
-- Change shooting mode (`Video`, `PureVideo`, `Slow Motion`, `Photo`), aspect ratio (`16:9`, `9:16`, `2.35:1`, `1:1`), resolution (`8K` / `4K` / `2.7K` / `1080p`), frame rate (`24` to `240 fps`), color profile (`Standard` / `I-Log` / `Dolby Vision`), Exposure, EV, ISO, ISO Max, Shutter, White Balance, Focus, Filter, Filter Strength, Sharpness, and Face Priority.
+- Switch between `Auto` (`EV`, `Auto ISO Max`, `Face Priority`) and `PRO` (`1/3`-stop manual ISO `100..6400`, extended shutter `1/5..1/8000`, Kelvin white balance `2000K..10000K`, `Sharpness`, and one-click `Reset to Auto`).
+- Enable real-time GPU **Focus Peaking** (`Peak` + `Low / Med / High`, bright green overlay on the monitor only, coexists with `Zebra` and 3D `.cube` LUTs).
+- Open **Recent clips** straight from the top Shooting bar to review, scrub at 9 speeds, or delete just-recorded takes without leaving Shooting or folding the gimbal.
+- Click the amber **Resume last position** button to return the gimbal angle, zoom, and camera settings to your previous shooting setup in one click.
+- Unmistakable **REC** button: strictly neutral grey when idle, bright blinking red with a live recording timer when active.
+- Move the gimbal smoothly by holding right-click and dragging right on the video, using the on-screen joystick, or pressing `WASD` (`R` to recenter, `L` to level), save 3 angle presets (`A / B / C`), adjust zoom (`1x` to `15x`), tap to focus, and left-drag to lock `Auto-Track`.
 
 ![Live gimbal drag, Zoom inside the Gimbal panel, live Video adjustments, and Shooting monitor with Auto-Track](docs/img/clip-live-control.webp)
 
-![Shooting tab showing 4K 30 fps live monitor, REC timer, 9:16 SHORTS safe zone, Auto-Track lock box, live Histogram, and Gimbal controls](docs/img/screen-shooting.png)
+![Shooting tab showing system-wide storage bar, PRO exposure dock with 1/3-stop ISO, Focus Peaking, Resume last position, 9:16 SHORTS guide, Auto-Track lock, and live REC](docs/img/screen-shooting.png)
+
+![Recent clips modal right inside Shooting: 16:9 thumbnail clip list on the left and full 9-speed media player with Delete from camera on the right](docs/img/screen-recent-clips.png)
 
 ## Hotkeys
 
@@ -118,7 +127,7 @@ Open the Webcam tab, click Install once, and pick `LunaSync Virtual Camera` dire
 - Why webcam mode uses Wi-Fi (USB-C limit on `v1.2.7`): hardware probing confirmed that Luna Ultra `v1.2.7` exposes `VID:PID 2E1A:1009` over USB-C as USB Mass Storage only, with no UVC webcam or RNDIS/network live-video interface.
 - Antivirus and checksums: `LunaSync.exe`, `PersonalWifi.exe`, `LunaSyncVirtualCam.dll`, and `LunaSyncFrameFeeder.exe` are unsigned binaries built from the source in this repo, so Windows SmartScreen or some antivirus tools may warn on first run. You can check your download against `SHA256SUMS` from the release:
   ```powershell
-  Get-FileHash .\LunaSync-v1.0.1-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\LunaSync-v1.1.0-win64-portable.zip -Algorithm SHA256
   ```
 
 ## For developers

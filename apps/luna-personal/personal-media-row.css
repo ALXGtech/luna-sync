@@ -1,0 +1,170 @@
+/* Shared fixed-aspect media row used across camera/download/review dialogs. */
+.ml-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ml-thumb {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 32px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  background: var(--bg-surface, #202327);
+  border: 1px solid #353a42;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.ml-row.ml-compact .ml-thumb {
+  width: 48px;
+  height: 27px;
+}
+
+.ml-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-secondary, #a8b0ba);
+}
+
+.ml-fallback[hidden] {
+  display: none;
+}
+
+.ml-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.ml-row.ml-compact .ml-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ml-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ml-img[data-loaded="false"] {
+  visibility: hidden;
+}
+
+.ml-dur {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  padding: 1px 3px;
+  border-radius: 2px;
+  background: #141517e6;
+  color: var(--text-primary, #f0f2f5);
+  font-size: 9.5px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.ml-dur[hidden] {
+  display: none;
+}
+
+.ml-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ml-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ml-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-primary, #f0f2f5);
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+button.ml-name {
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-primary, #f0f2f5);
+}
+
+button.ml-name:hover {
+  text-decoration: underline;
+  color: var(--accent-blue, #7cc0ff);
+}
+
+button.ml-name:focus-visible {
+  outline: 2px solid var(--accent-blue, #7cc0ff);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.ml-pill {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #173d31;
+  border: 1px solid #45b884;
+  color: #a7f3d0;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ml-meta {
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary, #a8b0ba);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ml-meta > [hidden] {
+  display: none;
+}
+
+.ml-sep {
+  color: var(--text-secondary, #a8b0ba);
+}
+
+.ml-note {
+  color: var(--text-secondary, #a8b0ba);
+}
+
+.ml-note .job-jump {
+  margin-left: 2px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+}

@@ -1,15 +1,30 @@
-// Unified bottom Camera Controls dock shared by BOTH Webcam and Shooting tabs.
-// Identical 2x4 control grid (Exposure, EV, ISO, Shutter / WB, Focus, Filter-Look, Filter Strength) + Face Priority & status bar.
-// Shooting optionally displays the round REC/PHOTO shutter button on the left.
+// Unified two-zone Auto / PRO Camera Controls dock shared identically by Shooting and Webcam tabs.
+// Top mode bar: Auto | PRO segmented toggle, live sub-mode badge, 1-click Reset to Auto, and status readout.
+// Exposure zone adapts between Auto (EV, Auto ISO Max, Face Priority) and PRO (1/3-stop ISO, Shutter, WB, Sharpness, EV, Auto ISO Max, Face Priority).
+// Image & Focus zone stays always visible (Color, Focus, Filter / Look, Filter Strength).
 
-function buildExposurePatch(mode, isoVal, shutterVal, isPhoto) {
-  if (mode === 'auto') return { exposureMode: 'auto', isPhoto }
+const ISO_VALUES = [0, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400]
+const SHUTTER_VALUES = [0, 5, 10, 15, 24, 25, 30, 40, 50, 60, 80, 100, 120, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1600, 3200, 5000, 6400, 8000]
+const WB_VALUES = [2000, 2200, 2500, 2700, 3000, 3200, 3600, 4000, 4500, 5000, 5600, 6000, 6500, 7000, 8000, 9000, 10000]
+
+function buildOptionsHtml(values, labelFn) {
+  return values.map((v) => `<option value="${v}">${labelFn(v)}</option>`).join('')
+}
+
+function buildExposurePatch(isoVal, shutterVal, isPhoto) {
   const iso = Number(isoVal) || 0
   const shutter = Number(shutterVal) || 0
   if (iso > 0 && shutter > 0) return { exposureMode: 'manual', iso, shutterDenom: shutter, isPhoto }
   if (iso > 0) return { exposureMode: 'iso-priority', iso, isPhoto }
   if (shutter > 0) return { exposureMode: 'shutter-priority', shutterDenom: shutter, isPhoto }
-  return { exposureMode: 'manual', iso: 400, shutterDenom: 50, isPhoto }
+  return { exposureMode: 'auto', isPhoto }
+}
+
+function formatProBadge(iso, shutter) {
+  if (iso > 0 && shutter > 0) return 'PRO \u00b7 Manual'
+  if (iso > 0) return 'PRO \u00b7 ISO'
+  if (shutter > 0) return 'PRO \u00b7 Shutter'
+  return 'PRO \u00b7 Auto'
 }
 
 function ensureSelectOption(selectEl, value, label) {
@@ -31,16 +46,37 @@ export function mountCameraControls(container, options = {}) {
     isPhotoMode = () => false,
   } = options
 
+  const isoOptions = buildOptionsHtml(ISO_VALUES, (v) => (v === 0 ? 'Auto' : String(v)))
+  const shutterOptions = buildOptionsHtml(SHUTTER_VALUES, (v) => (v === 0 ? 'Auto' : `1/${v}`))
+  const wbOptions = '<option value="auto">Auto</option>' + buildOptionsHtml(WB_VALUES, (v) => `${v}K`)
+
   const dock = document.createElement('div')
   dock.className = showShutter ? 'panel live-dock' : 'panel live-dock no-shutter'
   dock.innerHTML =
-    (showShutter ? '<button type="button" class="sh-shutter-btn" disabled title="Record or take photo">&#9679; REC</button>' : '')
-    + '<div class="live-dock-grid">'
-    + '<label class="live-field"><span>Exposure</span><select class="cc-exp"><option value="auto">Auto</option><option value="manual">Manual</option></select></label>'
-    + '<label class="live-field"><span>EV <b class="cc-ev-val">0.0</b></span><input type="range" class="cc-ev" min="-2" max="2" step="0.3" value="0"></label>'
-    + '<label class="live-field"><span>ISO</span><select class="cc-iso"><option value="0">Auto</option><option value="100">100</option><option value="200">200</option><option value="400">400</option><option value="800">800</option><option value="1600">1600</option><option value="3200">3200</option><option value="6400">6400</option></select></label>'
-    + '<label class="live-field"><span>Shutter</span><select class="cc-shutter"><option value="0">Auto</option><option value="24">1/24</option><option value="25">1/25</option><option value="30">1/30</option><option value="50">1/50</option><option value="60">1/60</option><option value="100">1/100</option><option value="120">1/120</option><option value="250">1/250</option><option value="500">1/500</option><option value="1000">1/1000</option></select></label>'
-    + '<label class="live-field"><span>WB</span><select class="cc-wb"><option value="auto">Auto</option><option value="2700">2700K</option><option value="3200">3200K</option><option value="4000">4000K</option><option value="4500">4500K</option><option value="5000">5000K</option><option value="5600">5600K</option><option value="6500">6500K</option><option value="8000">8000K</option></select></label>'
+    (showShutter ? '<button type="button" class="sh-shutter-btn" disabled aria-pressed="false" title="Record or take photo">REC</button>' : '')
+    + '<div class="live-dock-main">'
+    + '<div class="cc-mode-bar">'
+    + '<div class="cc-mode-seg" role="group" aria-label="Exposure mode">'
+    + '<button type="button" class="cc-mode-btn" data-mode="auto" aria-pressed="true">Auto</button>'
+    + '<button type="button" class="cc-mode-btn" data-mode="pro" aria-pressed="false">PRO</button>'
+    + '</div>'
+    + '<span class="cc-pro-badge" hidden>PRO \u00b7 Auto</span>'
+    + '<button type="button" class="cc-reset-auto" hidden title="Reset exposure, EV, and white balance to Auto">Reset to Auto</button>'
+    + '<span class="dim cc-note" role="status"></span>'
+    + '</div>'
+    + '<div class="live-dock-zones">'
+    + '<div class="cc-exp-zone" data-pro="false">'
+    + `<label class="live-field cc-pro-only" hidden><span>ISO</span><select class="cc-iso">${isoOptions}</select></label>`
+    + `<label class="live-field cc-pro-only" hidden><span>Shutter</span><select class="cc-shutter">${shutterOptions}</select></label>`
+    + `<label class="live-field cc-pro-only" hidden><span>WB</span><select class="cc-wb">${wbOptions}</select></label>`
+    + '<label class="live-field cc-pro-only" hidden><span>Sharpness</span><select class="cc-sharp"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>'
+    + '<label class="live-field cc-ev-field"><span>EV <b class="cc-ev-val">0.0</b></span><input type="range" class="cc-ev" min="-2" max="2" step="0.3" value="0"></label>'
+    + '<label class="live-field cc-iso-max-field"><span>Auto ISO Max</span><select class="cc-iso-max"><option value="0">Auto</option><option value="400">400</option><option value="800">800</option><option value="1600">1600</option><option value="3200">3200</option><option value="6400">6400</option></select></label>'
+    + '<div class="live-field cc-meter-field"><span>Metering</span><button type="button" class="cc-face-meter" aria-pressed="false">Face Priority</button></div>'
+    + '</div>'
+    + '<div class="cc-zone-divider" aria-hidden="true"></div>'
+    + '<div class="cc-image-zone">'
+    + '<label class="live-field"><span>Color</span><select class="cc-color" aria-label="Color encoding"><option value="standard">Standard</option><option value="ilog">I-Log</option><option value="dolby">Dolby Vision</option></select></label>'
     + '<label class="live-field"><span>Focus</span><select class="cc-focus"><option value="af-c">AF-C</option><option value="af-s">AF-S</option><option value="showcase">Showcase</option></select></label>'
     + '<label class="live-field"><span>Filter / Look</span><select class="cc-look">'
     + '<option value="standard">Standard</option><option value="leica-natural">Leica Natural</option>'
@@ -50,66 +86,131 @@ export function mountCameraControls(container, options = {}) {
     + '</select></label>'
     + '<label class="live-field"><span>Filter Strength</span><select class="cc-filter-str"><option value="0">Off</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></label>'
     + '</div>'
-    + '<div class="live-dock-footer">'
-    + '<button type="button" class="cc-face-meter" aria-pressed="false">Face Priority</button>'
-    + '<label class="cc-mini-field">ISO Max <select class="cc-iso-max"><option value="0">Auto</option><option value="400">400</option><option value="800">800</option><option value="1600">1600</option><option value="3200">3200</option><option value="6400">6400</option></select></label>'
-    + '<label class="cc-mini-field">Sharpness <select class="cc-sharp"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>'
-    + '<span class="dim cc-note" role="status"></span>'
+    + '</div>'
     + '</div>'
 
   container.append(dock)
 
   const shutterBtn = dock.querySelector('.sh-shutter-btn')
-  const expEl = dock.querySelector('.cc-exp')
+  const modeAutoBtn = dock.querySelector('.cc-mode-btn[data-mode="auto"]')
+  const modeProBtn = dock.querySelector('.cc-mode-btn[data-mode="pro"]')
+  const proBadgeEl = dock.querySelector('.cc-pro-badge')
+  const resetAutoBtn = dock.querySelector('.cc-reset-auto')
+  const expZone = dock.querySelector('.cc-exp-zone')
+  const proOnlyEls = [...dock.querySelectorAll('.cc-pro-only')]
+  const evField = dock.querySelector('.cc-ev-field')
   const evEl = dock.querySelector('.cc-ev')
   const evValEl = dock.querySelector('.cc-ev-val')
   const isoEl = dock.querySelector('.cc-iso')
   const shutterSpdEl = dock.querySelector('.cc-shutter')
   const wbEl = dock.querySelector('.cc-wb')
-  const lookEl = dock.querySelector('.cc-look')
-  const focusEl = dock.querySelector('.cc-focus')
-  const faceMeterBtn = dock.querySelector('.cc-face-meter')
-  const isoMaxEl = dock.querySelector('.cc-iso-max')
   const sharpEl = dock.querySelector('.cc-sharp')
+  const isoMaxField = dock.querySelector('.cc-iso-max-field')
+  const isoMaxEl = dock.querySelector('.cc-iso-max')
+  const faceMeterBtn = dock.querySelector('.cc-face-meter')
+  const colorEl = dock.querySelector('.cc-color')
+  const focusEl = dock.querySelector('.cc-focus')
+  const lookEl = dock.querySelector('.cc-look')
   const filterStrEl = dock.querySelector('.cc-filter-str')
   const noteEl = dock.querySelector('.cc-note')
 
   let disposed = false
+  let lastLive = false
+  let proMode = false
+
+  function syncModeUi() {
+    const iso = Number(isoEl.value) || 0
+    const shutter = Number(shutterSpdEl.value) || 0
+    const evNum = Number(evEl.value) || 0
+
+    modeAutoBtn.setAttribute('aria-pressed', String(!proMode))
+    modeProBtn.setAttribute('aria-pressed', String(proMode))
+    expZone.dataset.pro = String(proMode)
+    for (const el of proOnlyEls) el.hidden = !proMode
+
+    proBadgeEl.hidden = !proMode
+    if (proMode) proBadgeEl.textContent = formatProBadge(iso, shutter)
+
+    resetAutoBtn.hidden = !(proMode || Math.abs(evNum) >= 0.05)
+
+    const evDisabled = proMode && iso > 0 && shutter > 0
+    evEl.disabled = evDisabled
+    evField.dataset.disabled = String(evDisabled)
+    evField.title = evDisabled
+      ? 'EV applies only when ISO or Shutter is Auto'
+      : 'Exposure compensation (-2.0 to +2.0 EV)'
+
+    const isoMaxDisabled = proMode && iso > 0
+    isoMaxEl.disabled = isoMaxDisabled
+    isoMaxField.dataset.disabled = String(isoMaxDisabled)
+    isoMaxField.title = isoMaxDisabled
+      ? 'ISO Max applies only when ISO is Auto'
+      : 'Maximum ISO ceiling when ISO is Auto'
+  }
 
   const sendExposure = () => {
-    const patch = buildExposurePatch(expEl.value, isoEl.value, shutterSpdEl.value, isPhotoMode())
-    if (patch.exposureMode === 'manual') {
-      if (patch.iso && Number(isoEl.value) === 0) isoEl.value = String(patch.iso)
-      if (patch.shutterDenom && Number(shutterSpdEl.value) === 0) shutterSpdEl.value = String(patch.shutterDenom)
-    }
+    syncModeUi()
+    const patch = buildExposurePatch(isoEl.value, shutterSpdEl.value, isPhotoMode())
     void sendCmd({ type: 'camera-options', patch })
   }
 
-  expEl.onchange = sendExposure
-  isoEl.onchange = () => {
-    expEl.value = Number(isoEl.value) > 0 || Number(shutterSpdEl.value) > 0 ? 'manual' : 'auto'
-    sendExposure()
+  modeAutoBtn.onclick = () => {
+    if (!proMode) return
+    proMode = false
+    isoEl.value = '0'
+    shutterSpdEl.value = '0'
+    wbEl.value = 'auto'
+    syncModeUi()
+    void sendCmd({
+      type: 'camera-options',
+      patch: { exposureMode: 'auto', wbAuto: true, isPhoto: isPhotoMode() },
+    })
   }
-  shutterSpdEl.onchange = () => {
-    expEl.value = Number(isoEl.value) > 0 || Number(shutterSpdEl.value) > 0 ? 'manual' : 'auto'
-    sendExposure()
+
+  modeProBtn.onclick = () => {
+    if (proMode) return
+    proMode = true
+    syncModeUi()
   }
-  evEl.oninput = () => { evValEl.textContent = Number(evEl.value).toFixed(1) }
-  evEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { ev: Number(evEl.value) } })
+
+  resetAutoBtn.onclick = () => {
+    proMode = false
+    isoEl.value = '0'
+    shutterSpdEl.value = '0'
+    wbEl.value = 'auto'
+    evEl.value = '0'
+    evValEl.textContent = '0.0'
+    syncModeUi()
+    void sendCmd({
+      type: 'camera-options',
+      patch: { exposureMode: 'auto', ev: 0, wbAuto: true, isPhoto: isPhotoMode() },
+    })
+  }
+
+  isoEl.onchange = sendExposure
+  shutterSpdEl.onchange = sendExposure
+  evEl.oninput = () => {
+    evValEl.textContent = Number(evEl.value).toFixed(1)
+    resetAutoBtn.hidden = !(proMode || Math.abs(Number(evEl.value) || 0) >= 0.05)
+  }
+  evEl.onchange = () => {
+    syncModeUi()
+    void sendCmd({ type: 'camera-options', patch: { ev: Number(evEl.value) } })
+  }
   wbEl.onchange = () => {
     if (wbEl.value === 'auto') void sendCmd({ type: 'camera-options', patch: { wbAuto: true } })
     else void sendCmd({ type: 'camera-options', patch: { wbAuto: false, wbKelvin: Number(wbEl.value) } })
   }
-  lookEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { colorFilter: lookEl.value } })
-  focusEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { focusMode: focusEl.value } })
-
+  sharpEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { sharpness: sharpEl.value } })
+  isoMaxEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { isoCeiling: Number(isoMaxEl.value) } })
   faceMeterBtn.onclick = () => {
     const next = faceMeterBtn.getAttribute('aria-pressed') !== 'true'
     faceMeterBtn.setAttribute('aria-pressed', String(next))
     void sendCmd({ type: 'camera-options', patch: { faceMetering: next } })
   }
-  isoMaxEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { isoCeiling: Number(isoMaxEl.value) } })
-  sharpEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { sharpness: sharpEl.value } })
+  colorEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { colorMode: colorEl.value } })
+  focusEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { focusMode: focusEl.value } })
+  lookEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { colorFilter: lookEl.value } })
   filterStrEl.onchange = () => void sendCmd({ type: 'camera-options', patch: { filterStrength: Number(filterStrEl.value) } })
 
   if (shutterBtn && onShutter) {
@@ -118,39 +219,47 @@ export function mountCameraControls(container, options = {}) {
       try {
         await onShutter()
       } finally {
-        if (!disposed) shutterBtn.disabled = false
+        if (!disposed) shutterBtn.disabled = !lastLive
       }
     }
   }
 
   function syncShutter(live, recording) {
     if (!shutterBtn || disposed) return
-    shutterBtn.disabled = !live
-    if (isPhotoMode()) {
+    lastLive = Boolean(live)
+    const photo = isPhotoMode()
+    const activeRec = Boolean(lastLive && recording && !photo)
+    shutterBtn.disabled = !lastLive
+    shutterBtn.setAttribute('aria-pressed', String(activeRec))
+    shutterBtn.classList.toggle('recording', activeRec)
+    if (photo) {
       shutterBtn.textContent = 'PHOTO'
-      shutterBtn.classList.remove('recording')
-    } else if (recording) {
+    } else if (activeRec) {
       shutterBtn.textContent = 'STOP'
-      shutterBtn.classList.add('recording')
     } else {
       shutterBtn.textContent = 'REC'
-      shutterBtn.classList.remove('recording')
     }
   }
 
   function applyReadout(s) {
     if (!s || disposed) return
-    if (s.exposureMode) expEl.value = s.exposureMode === 'auto' ? 'auto' : 'manual'
+    if (s.exposureMode && s.exposureMode !== 'auto') proMode = true
+    if (s.wbAuto === false) proMode = true
+
     if (typeof s.ev === 'number' && Number.isFinite(s.ev)) {
       evEl.value = String(Math.max(-2, Math.min(2, s.ev)))
       evValEl.textContent = s.ev.toFixed(1)
     }
-    if (s.iso) ensureSelectOption(isoEl, s.iso, String(s.iso))
-    else if (s.exposureMode === 'auto') isoEl.value = '0'
-    if (s.shutterDenom) ensureSelectOption(shutterSpdEl, s.shutterDenom, `1/${s.shutterDenom}`)
-    else if (s.exposureMode === 'auto') shutterSpdEl.value = '0'
-    if (s.wbAuto) wbEl.value = 'auto'
+    if (s.exposureMode === 'auto' || s.exposureMode === 'shutter-priority') isoEl.value = '0'
+    else if (s.iso && s.iso > 0) ensureSelectOption(isoEl, s.iso, String(s.iso))
+
+    if (s.exposureMode === 'auto' || s.exposureMode === 'iso-priority') shutterSpdEl.value = '0'
+    else if (s.shutterDenom && s.shutterDenom > 0) ensureSelectOption(shutterSpdEl, s.shutterDenom, `1/${s.shutterDenom}`)
+
+    if (s.wbAuto === true) wbEl.value = 'auto'
     else if (s.wbKelvin) ensureSelectOption(wbEl, s.wbKelvin, `${s.wbKelvin}K`)
+
+    if (s.colorMode && [...colorEl.options].some((o) => o.value === s.colorMode)) colorEl.value = s.colorMode
     if (s.colorFilter && [...lookEl.options].some((o) => o.value === s.colorFilter)) lookEl.value = s.colorFilter
     if (s.focusMode && [...focusEl.options].some((o) => o.value === s.focusMode)) focusEl.value = s.focusMode
     if (typeof s.faceMetering === 'boolean') faceMeterBtn.setAttribute('aria-pressed', String(s.faceMetering))
@@ -159,16 +268,22 @@ export function mountCameraControls(container, options = {}) {
     if (typeof s.filterStrength === 'number' && s.filterStrength >= 0 && s.filterStrength <= 3) {
       filterStrEl.value = String(s.filterStrength)
     }
+    syncModeUi()
   }
 
   function setNote(text) {
-    if (!disposed && noteEl) noteEl.textContent = text
+    if (!disposed && noteEl) {
+      noteEl.textContent = text
+      noteEl.title = text || ''
+    }
   }
 
   function destroy() {
     disposed = true
     dock.remove()
   }
+
+  syncModeUi()
 
   return {
     el: dock,

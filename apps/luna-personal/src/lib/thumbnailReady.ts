@@ -4,6 +4,7 @@ interface ThumbnailReadyEvent {
   downloadName?: string
   cacheFilePath: string | null
   thumbnailUrl: string | null
+  duration?: number
 }
 
 type ThumbnailReadyListener = (event: ThumbnailReadyEvent) => void
@@ -34,8 +35,18 @@ export function subscribeThumbnailReady(listener: ThumbnailReadyListener): () =>
   listeners.add(listener)
   if (!unsubscribeIpc) {
     unsubscribeIpc = window.luna.onThumbnailReady((event) => {
-      latestByFileId.set(event.fileId, event)
-      for (const current of listeners) current(event)
+      const prev = latestByFileId.get(event.fileId)
+      const merged = prev
+        ? {
+            ...prev,
+            ...event,
+            thumbnailUrl: event.thumbnailUrl ?? prev.thumbnailUrl,
+            cacheFilePath: event.cacheFilePath ?? prev.cacheFilePath,
+            duration: event.duration ?? prev.duration,
+          }
+        : event
+      latestByFileId.set(event.fileId, merged)
+      for (const current of listeners) current(merged)
     })
   }
 

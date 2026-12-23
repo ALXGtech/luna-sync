@@ -791,8 +791,14 @@ export function buildPhotographyOptionsBody(patch: LiveCameraControlPatch, funct
   }
 
   // Auto ISO ceiling: option 24 (0=Auto, 400, 800, 1600, 3200, 6400).
-  // Never sent together with Manual+ISO exposure to avoid firmware sentinel conflict.
-  if (patch.isoCeiling !== undefined && Number.isFinite(patch.isoCeiling) && patch.exposureMode !== 'manual') {
+  // Never sent together with manual, iso-priority, or fixed ISO to avoid firmware sentinel conflict.
+  if (
+    patch.isoCeiling !== undefined
+    && Number.isFinite(patch.isoCeiling)
+    && patch.exposureMode !== 'manual'
+    && patch.exposureMode !== 'iso-priority'
+    && !(patch.iso !== undefined && Number.isFinite(patch.iso) && patch.iso > 0)
+  ) {
     const ceil = Math.max(0, Math.min(12800, Math.round(patch.isoCeiling)))
     optionTypes.push(PHOTO_OPT.ISO_CEILING)
     fields.push(encodeVarintField(PHOTO_OPT.ISO_CEILING, ceil))

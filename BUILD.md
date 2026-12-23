@@ -58,4 +58,4 @@ node apps\luna-personal\scripts\personal-launch.mjs
 
 ## 4. Build Portable Release ZIP
 
-See `tools/build-portable-release.mjs` for the deterministic allowlist packager that produces `LunaSync-v1.0.0-win64-portable.zip` and `SHA256SUMS`.
+See `tools/build-portable-release.mjs` for the deterministic allowlist packager that produces `LunaSync-v<version>-win64-portable.zip` and `SHA256SUMS`.

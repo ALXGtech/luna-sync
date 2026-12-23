@@ -3,7 +3,7 @@
 import type { DeviceDebugApi, LunaApi, WifiDebugApi } from './shared/types'
 
 declare global {
-  interface PersonalCatalog { files:Awaited<ReturnType<LunaApi['listFiles']>>; telemetry:{camera:{level:number};observedAt:number}|null }
+  interface PersonalCatalog { files:Awaited<ReturnType<LunaApi['listFiles']>>; telemetry:import('../electron/devices/insta360/lunaBleCodec').CameraTelemetrySample|null }
   interface PersonalFileResult {name:string;state:string;id?:number|string;bytes?:number;total?:number;reason?:string}
   interface PersonalInspection {root:string;version:number;newNames:string[];restoreNames:string[];auto:boolean}
   const __APP_VERSION__: string
@@ -25,6 +25,8 @@ declare global {
       saveDecision(token:string,ids:string[]):Promise<{results:PersonalFileResult[]}>;
       saveDecision(token:string,ids:null):Promise<void>;
       jobs():Promise<{jobs:(PersonalFileResult & {id:number|string})[]}>;
+      catalogSize?(id:string,version:number):Promise<number|null>;
+      cachedMediaMeta?(names:string[]):Promise<Record<string,import('./shared/types').CachedMediaMeta>>;
       cancelReview(scope:'row'|'selected'|'all',ids:(number|string)[]):Promise<{token:string;requiresConfirmation:boolean;items:{id:number|string;name:string;state:string;bytes:number|null;eligible:boolean;path?:string;root?:string}[]}>;
       cancelDecision(token:string,choice:'keep'|'apply'|'dismiss'):Promise<void>;
       onProgress(listener:(event:unknown)=>void):void;

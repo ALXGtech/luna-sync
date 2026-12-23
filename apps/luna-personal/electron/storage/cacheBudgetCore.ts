@@ -24,6 +24,7 @@ export interface CacheBudgetDeps {
   getTempDir: () => string
   getFreeBytes?: (targetDir: string) => Promise<number>
   onClearOrphans?: () => Promise<{ reclaimedBytes?: number }>
+  onClearRemoteDurations?: (previewsDir: string) => Promise<number>
   limitBytes?: number
   reserveBytes?: number
 }
@@ -260,6 +261,20 @@ export function createCacheBudgetController(deps: CacheBudgetDeps) {
         try {
           const orphanRes = await deps.onClearOrphans()
           reclaimed += orphanRes.reclaimedBytes ?? 0
+        } catch { /* ignore */ }
+      }
+      if (deps.onClearRemoteDurations) {
+        try {
+          reclaimed += await deps.onClearRemoteDurations(previewsDir)
+        } catch { /* ignore */ }
+      } else {
+        try {
+          const durationsPath = path.join(previewsDir, 'remote-durations.json')
+          const st = await fs.lstat(durationsPath)
+          if (st.isFile()) {
+            await fs.rm(durationsPath, { force: true })
+            reclaimed += st.size
+          }
         } catch { /* ignore */ }
       }
       const stats = await getStats()

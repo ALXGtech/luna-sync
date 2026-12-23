@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url'
 import {cameraOperation} from './personalOperation'
 import {openPersonalOwner} from './personalSave'
 import {bindingPatch,consentPatch,startupOwner,wifiConsents} from './personalWifiPrefs'
+import {cameraTelemetryInfo} from './devices/insta360/lunaBleCodec'
 import type {PersonalWifiBinding as Binding} from '../src/shared/types/settings'
 
 let releaseLeaseForLive:(()=>void)|undefined
@@ -18,7 +19,7 @@ export function stopPersonalFileLeaseForLive():void{releaseLeaseForLive?.()}
 export async function resolvePersonalLiveLocalAddress():Promise<string|undefined>{
   return resolveRouteForLive?resolveRouteForLive():undefined
 }
-export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promise<void>,signal:AbortSignal,paths:()=>Promise<unknown>)=>Promise<T>,invalidate:()=>void) {
+export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promise<void>,signal:AbortSignal,paths:()=>Promise<unknown>)=>Promise<T>,invalidate:()=>void,isLiveActive?:()=>boolean) {
   const root=app.getAppPath(), page=pathToFileURL(join(root,'dist/index.html')).href
   type Adapter={adapter:string,label:string,profiles:string[],problem:string|null,connectedProfile:string|null,ssid:string|null}
   const guard=(e:IpcMainInvokeEvent)=>{if(process.platform!=='win32'||process.env.LUNA_PERSONAL_WIFI!=='1'||e.senderFrame!==e.sender.mainFrame||e.senderFrame.url.split('#')[0]!==page)throw Error('Personal launch required.')}
@@ -71,7 +72,9 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
   })
   const routes=new WeakMap<AbortSignal,{binding?:Binding,address:string}>()
   let owned:ReturnType<typeof openPersonalOwner>|undefined, ownerAddress:string|undefined
-  const close=()=>{owned?.stop();owned=undefined;invalidate()}
+  let activeTelemetryTimer:ReturnType<typeof setInterval>|undefined
+  const stopTelemetry=()=>{if(activeTelemetryTimer){clearInterval(activeTelemetryTimer);activeTelemetryTimer=undefined}}
+  const close=()=>{stopTelemetry();owned?.stop();owned=undefined;invalidate()}
   function lose(){
     close();if(lease&&!lease.lost){lease.lost=true;if(!lease.sender.isDestroyed())lease.sender.send('personal:galleryLost',lease.id)}
     active?.controller.abort()
@@ -109,11 +112,27 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
     const fresh=await catalog(address,verify,current.signal,()=>session.request(['gallery']));if(current!==lease||owned!==session)throw Error('Camera disconnected');current.files=fresh;return fresh
   })
   function watch(id:string,sender:Electron.WebContents,binding:Binding|undefined,address:string,files:T){
-    const controller=new AbortController();const stop=()=>{controller.abort();clearInterval(timer);sender.removeListener('destroyed',stop);if(lease?.stop===stop){lease=undefined;close()}}
+    const controller=new AbortController()
+    stopTelemetry()
+    const telemetryTimer=setInterval(()=>{
+      if(!lease||lease.stop!==stop||lease.lost||!owned||owned.busy||sender.isDestroyed())return
+      void owned.requestTelemetry().then(res=>{
+        if(!lease||lease.stop!==stop||lease.lost||sender.isDestroyed())return
+        const batteryHex=(res as {battery?:string}|null)?.battery
+        if(typeof batteryHex!=='string'||!batteryHex)return
+        try{
+          const info=cameraTelemetryInfo(Buffer.from(batteryHex,'hex'))
+          if(info.camera||info.remote||info.storage)sender.send('personal:telemetry',{...info,observedAt:Date.now()})
+        }catch{/* Optional sample. */}
+      }).catch(()=>{/* Loss handled by owner/watch timer. */})
+    },15_000)
+    telemetryTimer.unref()
+    activeTelemetryTimer=telemetryTimer
+    const stop=()=>{controller.abort();clearInterval(timer);clearInterval(telemetryTimer);if(activeTelemetryTimer===telemetryTimer)activeTelemetryTimer=undefined;sender.removeListener('destroyed',stop);if(lease?.stop===stop){lease=undefined;close()}}
     const timer=setInterval(()=>{
       if(!lease||lease.stop!==stop)return
       try{if(Object.values(networkInterfaces()).some(rows=>rows?.some(row=>row.address===address)))return}catch{return}
-      clearInterval(timer);if(lease.lost)return;lease.lost=true;close()
+      clearInterval(timer);clearInterval(telemetryTimer);if(activeTelemetryTimer===telemetryTimer)activeTelemetryTimer=undefined;if(lease.lost)return;lease.lost=true;close()
       if(!sender.isDestroyed())sender.send('personal:galleryLost',id)
     },1000)
     lease={id,sender,binding,lost:false,stop,files,signal:controller.signal};sender.once('destroyed',stop)
@@ -122,6 +141,10 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
     guard(e);if(typeof id!=='string'||id.length!==36)throw Error('Invalid connection attempt.')
     if(active?.sender===e.sender&&active.id===id&&active.channel===channel)return active.result
     if(saving||preparing||active){if(channel==='personal:wifiStartup')return null;throw Error('Camera settings busy.')}
+    if(isLiveActive?.()){
+      if(channel==='personal:wifiStartup')return null
+      throw Error('Live camera session is active. Stop Live/Webcam before connecting File Gallery.')
+    }
     const retry=channel==='personal:galleryRetry',previous=lease
     if(retry&&(!previous?.lost||previous.id!==id||previous.sender!==e.sender))throw Error('Camera gallery session expired.')
     if(previous&&previous.sender!==e.sender)throw Error('Camera busy')

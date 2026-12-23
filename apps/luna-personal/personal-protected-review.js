@@ -1,4 +1,6 @@
 import {bindHeart} from './personal-viewer-marks.js';
+import {createMediaListRow,bindMediaListEnrichment,loadCameraItemMeta} from './personal-media-row.js';
+import {validBytes} from './personal-gallery-size.js';
 
 function favorite(row){return row.el.querySelector('.heart').getAttribute('aria-pressed')==='true'}
 function count(n,label){return `${n} ${label}${n===1?'':'s'}`}
@@ -84,11 +86,53 @@ function archiveLabel(row){
   if(state==='Not checked'&&row.archive?.reason==='No proven copy mapping')return 'Not checked (not saved to PC/NAS)';
   return state;
 }
-function formatRowSummary(item,row,labelPrefix,openDownload,onJump){
+function rowNameFromPath(p){
+  return String(p||'').split('/').filter(Boolean).pop()||String(p||'');
+}
+function fileMetaProps(file,fallbackName){
+  const name=file?.name||fallbackName;
+  const bytes=file&&validBytes(file.bytes)?file.bytes:(file&&validBytes(file.size)?file.size:null);
+  const duration=file&&typeof file.duration==='number'&&Number.isFinite(file.duration)&&file.duration>0?file.duration:null;
+  const thumbnailUrl=file?.thumbnailUrl??null;
+  return {name,kind:file?.kind,thumbnailUrl,duration,bytes};
+}
+function buildRowNoteNodes(row,openDownload,onJump,prefix=''){
+  const frag=document.createDocumentFragment();
   const suffix=!row.requested&&/\.lrv$/i.test(row.path)?' (paired LRV cascade on v1.2.7)':'';
-  item.replaceChildren(`${labelPrefix}${suffix}; Archive copy: ${archiveLabel(row)}`);
-  appendDownloadLinks(item,row.downloads,openDownload,onJump);
-  if(Array.isArray(row.reasons)&&row.reasons.length)item.append(`; ${row.reasons.join('; ')}`);
+  frag.append(`${prefix}${suffix}${prefix?'; ':''}Archive copy: ${archiveLabel(row)}`);
+  appendDownloadLinks(frag,row.downloads,openDownload,onJump);
+  if(Array.isArray(row.reasons)&&row.reasons.length)frag.append(`; ${row.reasons.join('; ')}`);
+  return frag;
+}
+function rowNeedsProbe(file,rowHandle){
+  if(!file)return false;
+  const st=rowHandle.getState();
+  const missingBytes=!validBytes(st.bytes)&&Boolean(file.sizeCatalog);
+  const missingThumb=!st.thumbnailUrl;
+  const missingDur=st.kind==='video'&&st.duration===null;
+  return missingBytes||missingThumb||missingDur;
+}
+function enrichDialogRows(root,items,signal){
+  if(!items.length)return;
+  const resolveCached=typeof window!=='undefined'&&typeof window.personal?.cachedMediaMeta==='function'
+    ?names=>window.personal.cachedMediaMeta(names)
+    :undefined;
+  const loadItem=typeof window!=='undefined'&&(window.luna?.cacheFile||window.personal?.catalogSize)
+    ?(item,sig)=>loadCameraItemMeta(item.file,sig,item.row.getState())
+    :undefined;
+  bindMediaListEnrichment({root,items,signal,maxConcurrency:2,resolveCached,loadItem});
+}
+function formatRowSummary(rowHandle,row,labelPrefix,openDownload,onJump){
+  rowHandle.setNote(buildRowNoteNodes(row,openDownload,onJump,labelPrefix));
+}
+
+function subscribeDeleteProgress(statusEl){
+  if(typeof window.personal?.onCameraDeleteProgress!=='function')return ()=>{};
+  return window.personal.onCameraDeleteProgress(ev=>{
+    if(!ev||!statusEl.isConnected)return;
+    if(ev.phase==='review'&&ev.total>0)statusEl.textContent=`Checking copies (${ev.done} / ${ev.total})...`;
+    else if(ev.phase==='delete'&&ev.total>0)statusEl.textContent=`Deleting from camera (${ev.done} / ${ev.total})...`;
+  });
 }
 
 export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,onRefresh){
@@ -104,9 +148,11 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
     review.querySelector('.target').textContent=path??file.name;
     const status=review.querySelector('[role=status]'),no=review.querySelector('.no'),yes=review.querySelector('.yes'),list=review.querySelector('ul');
     bindC3Keys(review,no,yes);
-    let jumping=false,done=false,activeToken=null;
+    let jumping=false,done=false,activeToken=null,unsubProgress=()=>{},enrichLife=new AbortController();
     const finish=()=>{
       if(done)return;done=true;
+      enrichLife.abort();
+      unsubProgress();
       if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
       activeToken=null;
       review.remove();if(box===review)box=undefined;
@@ -116,6 +162,7 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
     review.oncancel=e=>{e.preventDefault();review.close();finish()};
     review.onclose=finish;
     document.body.append(review);review.showModal();no.focus();
+    unsubProgress=subscribeDeleteProgress(status);
     const request=window.personal?.cameraReview;
     if(!path||!request){status.textContent='Camera file could not be verified.';return}
     status.textContent='Checking camera file and archive copy...';
@@ -123,12 +170,19 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
     const applyReport=(report,prefixMessage)=>{
       const row=report?.rows?.find(r=>r.path===path);
       if(!row||!['Found','Missing','Not checked'].includes(row.archive?.state))throw Error('Review unavailable');
+      enrichLife.abort();enrichLife=new AbortController();
       list.replaceChildren();
+      const enrichItems=[];
       for(const r of report.rows){
         const item=document.createElement('li');
-        formatRowSummary(item,r,r.path,openDownload,()=>{jumping=true;review.close();viewer.close()});
+        const matchedFile=r.path===path?file:null;
+        const rowHandle=createMediaListRow(fileMetaProps(matchedFile,rowNameFromPath(r.path)));
+        formatRowSummary(rowHandle,r,r.path,openDownload,()=>{jumping=true;review.close();viewer.close()});
+        item.append(rowHandle.el);
         list.append(item);
+        enrichItems.push({el:item,name:rowHandle.getState().name,file:matchedFile,row:rowHandle,needsProbe:()=>rowNeedsProbe(matchedFile,rowHandle)});
       }
+      enrichDialogRows(list,enrichItems,enrichLife.signal);
       if(canExecute(report)){
         activeToken=report.token;yes.disabled=false;
         const eligibleRows=report.rows.filter(r=>!r.reasons?.length);
@@ -199,19 +253,27 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     box.querySelector('.scope').textContent=`Selected visible camera items: ${composition}.`;
     yes.textContent=`Delete ${composition} from camera`;
     bindC3Keys(box,no,yes);
-    const placeholders=new Map();
+    const placeholders=new Map(),fileByPath=new Map(),initItems=[];
+    let enrichLife=new AbortController();
     for(const row of chosen){
       const item=document.createElement('li'),path=cameraPath(row.f);
-      item.textContent=path??row.f.name;list.append(item);
-      if(path)placeholders.set(path,{item,favorite:favorite(row)});
+      if(path)fileByPath.set(path,row.f);
+      const rowHandle=createMediaListRow({...fileMetaProps(row.f,row.f.name),note:'Checking PC copy...'});
+      item.append(rowHandle.el);list.append(item);
+      if(path)placeholders.set(path,{item,rowHandle,favorite:favorite(row),file:row.f});
+      initItems.push({el:item,name:row.f.name,file:row.f,row:rowHandle,needsProbe:()=>rowNeedsProbe(row.f,rowHandle)});
     }
-    let jumping=false,activeToken=null;
+    let jumping=false,activeToken=null,unsubProgress=()=>{};
     no.onclick=()=>box.close();
     box.onclose=()=>{
+      enrichLife.abort();
+      unsubProgress();
       if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
       activeToken=null;box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
     };
     document.body.append(box);box.showModal();no.focus();
+    enrichDialogRows(list,initItems,enrichLife.signal);
+    unsubProgress=subscribeDeleteProgress(status);
     const request=window.personal?.cameraReview;
     const allPaths=rows.map(row=>({row,path:cameraPath(row.f),favorite:favorite(row)})).filter(x=>x.path);
     const chosenPaths=chosen.map(r=>cameraPath(r.f)).filter(Boolean);
@@ -220,12 +282,19 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     const current=()=>box.open&&box.isConnected&&trigger.isConnected;
     const applyReport=(report,prefixMessage)=>{
       if(!Array.isArray(report?.rows))throw Error('Review unavailable');
+      enrichLife.abort();enrichLife=new AbortController();
       list.replaceChildren();
+      const enrichItems=[];
       for(const row of report.rows){
         const item=document.createElement('li');
-        formatRowSummary(item,row,row.path,openDownload,()=>{jumping=true;box.close()});
+        const matchedFile=fileByPath.get(row.path)??null;
+        const rowHandle=createMediaListRow(fileMetaProps(matchedFile,rowNameFromPath(row.path)));
+        formatRowSummary(rowHandle,row,row.path,openDownload,()=>{jumping=true;box.close()});
+        item.append(rowHandle.el);
         list.append(item);
+        enrichItems.push({el:item,name:rowHandle.getState().name,file:matchedFile,row:rowHandle,needsProbe:()=>rowNeedsProbe(matchedFile,rowHandle)});
       }
+      enrichDialogRows(list,enrichItems,enrichLife.signal);
       if(canExecute(report)){
         activeToken=report.token;yes.disabled=false;
         const eligibleRows=report.rows.filter(r=>!r.reasons?.length);
@@ -276,20 +345,27 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     menu.hidePopover();
     const box=document.createElement('dialog');box.setAttribute('aria-label','Delete synced to PC files');
     box.innerHTML='<h2>Delete synced to PC files</h2><p>No files can be deleted until their PC copies and all affected camera files are verified.</p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no">Cancel</button><button type="button" class="yes danger-action" disabled>Delete synced files</button></div>';
-    const list=box.querySelector('ul'),cancel=box.querySelector('.no'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),items=document.createDocumentFragment(),placeholders=new Map();
+    const list=box.querySelector('ul'),cancel=box.querySelector('.no'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),items=document.createDocumentFragment(),placeholders=new Map(),enrichItems=[];
+    const enrichLife=new AbortController();
     bindC3Keys(box,cancel,yes);
     for(const row of rows){
       const item=document.createElement('li'),path=cameraPath(row.f),protectedNow=favorite(row);
-      item.textContent=`${row.f.name}: ${protectedNow?'Favorite protected':'Archive copy not checked; affected camera files not verified'}`;items.append(item);
-      if(path)placeholders.set(path,{item,favorite:protectedNow});
+      const rowHandle=createMediaListRow({...fileMetaProps(row.f,row.f.name),note:protectedNow?'Favorite protected':'Checking PC copy...'});
+      item.append(rowHandle.el);items.append(item);
+      if(path)placeholders.set(path,{item,rowHandle,favorite:protectedNow,file:row.f});
+      enrichItems.push({el:item,name:row.f.name,file:row.f,row:rowHandle,needsProbe:()=>rowNeedsProbe(row.f,rowHandle)});
     }
-    let jumping=false,activeToken=null;
+    let jumping=false,activeToken=null,unsubProgress=()=>{};
     list.append(items);cancel.onclick=()=>box.close();
     box.onclose=()=>{
+      enrichLife.abort();
+      unsubProgress();
       if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
       activeToken=null;box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
     };
     document.body.append(box);box.showModal();cancel.focus();
+    enrichDialogRows(list,enrichItems,enrichLife.signal);
+    unsubProgress=subscribeDeleteProgress(status);
     const request=window.personal?.cameraReview;
     const paths=rows.map(row=>({row,path:cameraPath(row.f),favorite:favorite(row)})).filter(item=>item.path);
     if(!request||!paths.length)return;
@@ -299,16 +375,24 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     const applyReport=(report,prefixMessage)=>{
       if(!Array.isArray(report?.rows))throw Error('Review unavailable');
       const updates=report.rows.map(r=>{
-        const placeholder=placeholders.get(r.path),item=placeholder?.item??document.createElement('li');
+        const placeholder=placeholders.get(r.path);
+        const item=placeholder?.item??document.createElement('li');
+        const rowHandle=placeholder?.rowHandle??createMediaListRow(fileMetaProps(null,rowNameFromPath(r.path)));
         const state=r.archive?.state;
         if(typeof r.path!=='string'||!['Found','Missing','Not checked'].includes(state))throw Error('Invalid camera review');
         const label=placeholder?.favorite?`${r.path}: Favorite protected`:r.path;
-        return {item,row:r,label,existing:!!placeholder};
+        return {item,rowHandle,row:r,label,existing:!!placeholder};
       });
-      for(const {item,row,label,existing} of updates){
-        formatRowSummary(item,row,label,openDownload,()=>{jumping=true;box.close()});
-        if(!existing)list.append(item);
+      const addedEnrichItems=[];
+      for(const {item,rowHandle,row,label,existing} of updates){
+        formatRowSummary(rowHandle,row,label,openDownload,()=>{jumping=true;box.close()});
+        if(!existing){
+          const name=rowNameFromPath(row.path);
+          item.append(rowHandle.el);list.append(item);
+          addedEnrichItems.push({el:item,name,file:null,row:rowHandle,needsProbe:()=>false});
+        }
       }
+      if(addedEnrichItems.length)enrichDialogRows(list,addedEnrichItems,enrichLife.signal);
       if(canExecute(report)){
         activeToken=report.token;yes.disabled=false;
         const nReq=report.requestedEligible,nTot=report.eligible;
@@ -344,7 +428,14 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       });
       if(!current())return;
       applyReport(report);
-    }catch{if(current())status.textContent='Archive copies and downloads could not be checked.'}
+    }catch{
+      if(current()){
+        status.textContent='Archive copies and downloads could not be checked.';
+        for(const {rowHandle,favorite:fav} of placeholders.values()){
+          if(!fav)rowHandle.setNote('Archive copy not checked');
+        }
+      }
+    }
   };
   action.onclick=()=>{
     menu.hidePopover();
@@ -352,18 +443,26 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     box.innerHTML='<h2>Protected camera review</h2><p class="scope"></p><p class="summary">Read only. Archive: Not checked. Other files the camera might remove: Unknown.</p><p role="status"></p><ul class="dialog-list protected-list"></ul><div class="actions"><button type="button" class="no">No</button><button type="button" class="yes danger-action" disabled></button></div>';
     const list=box.querySelector('ul'),no=box.querySelector('.no'),yes=box.querySelector('.yes'),summaryEl=box.querySelector('.summary'),statusEl=box.querySelector('[role=status]'),entries=[];
     bindC3Keys(box,no,yes);
-    let jumping=false,activeToken=null,reviewSeq=0;
+    let jumping=false,activeToken=null,reviewSeq=0,unsubProgress=()=>{};
+    const enrichLife=new AbortController(),enrichItems=[];
     const clearToken=()=>{
       if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
       activeToken=null;
     };
-    function update(){
-      clearToken();yes.disabled=true;
+    function selectionSummary(){
       const selected=entries.filter(({check})=>check.checked&&!check.disabled);
       const photos=selected.filter(({row})=>/\.jpe?g$/i.test(row.f.name)).length;
       const composition=`${count(photos,'photo')}, ${count(selected.length-photos,'video')}`;
+      return {
+        composition,
+        statusText:`Proposed: ${composition}; ${selected.filter(e=>e.row.el.hidden).length} outside the current filter.`,
+      };
+    }
+    function update(){
+      clearToken();yes.disabled=true;
+      const {composition,statusText}=selectionSummary();
       box.querySelector('.scope').textContent=`Entire camera catalog: ${rows.length} items, ${rows.filter(r=>r.el.hidden).length} outside the current filter.`;
-      statusEl.textContent=`Proposed: ${composition}; ${selected.filter(e=>e.row.el.hidden).length} outside the current filter.`;
+      statusEl.textContent=statusText;
       yes.textContent=`Delete ${composition} from camera`;
     }
     async function refreshReview(prefixMessage){
@@ -380,14 +479,12 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         if(!box.open||seq!==reviewSeq||!Array.isArray(report?.rows))return;
         const byPath=new Map(report.rows.map(r=>[r.path,r]));
         for(const entry of entries){
-          entry.note?.remove();entry.note=null;
           const p=cameraPath(entry.row.f),r=p&&byPath.get(p);
-          if(!r||!['Found','Missing','Not checked'].includes(r.archive?.state))continue;
-          const note=entry.note=document.createElement('span');
-          note.append(` · Archive copy: ${archiveLabel(r)}`);
-          appendDownloadLinks(note,r.downloads,openDownload,()=>{jumping=true;box.close()});
-          if(Array.isArray(r.reasons)&&r.reasons.length)note.append(` (${r.reasons.join('; ')})`);
-          entry.item.append(note);
+          if(!r||!['Found','Missing','Not checked'].includes(r.archive?.state)){
+            entry.rowHandle.setNote(entry.basePath);
+            continue;
+          }
+          entry.rowHandle.setNote(buildRowNoteNodes(r,openDownload,()=>{jumping=true;box.close()},entry.basePath));
         }
         if(canExecute(report)){
           activeToken=report.token;yes.disabled=false;
@@ -400,12 +497,18 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
           if(prefixMessage)summaryEl.textContent=prefixMessage;
         }
       }catch{/* Keep read-only fallback when review is unavailable. */}
+      finally{
+        if(box.open&&seq===reviewSeq&&!no.disabled)statusEl.textContent=selectionSummary().statusText;
+      }
     }
     for(const row of rows.filter(r=>!favorite(r))){
-      const item=document.createElement('li'),check=document.createElement('input'),watch=document.createElement('button'),path=document.createElement('span');
-      check.type='checkbox';check.checked=true;check.ariaLabel=watch.textContent=row.f.name;
-      path.textContent=' '+(row.f.href||row.f.sourceUrl||'Camera path unknown');
-      item.append(check,watch,path);list.append(item);entries.push({row,check,item,pathSpan:path,note:null});
+      const item=document.createElement('li'),check=document.createElement('input'),watch=document.createElement('button');
+      const basePath=row.f.href||row.f.sourceUrl||'Camera path unknown';
+      check.type='checkbox';check.checked=true;check.ariaLabel=row.f.name;
+      watch.type='button';watch.textContent=row.f.name;watch.title=row.f.name;
+      const rowHandle=createMediaListRow({...fileMetaProps(row.f,row.f.name),nameElement:watch,note:basePath});
+      item.append(check,rowHandle.el);list.append(item);entries.push({row,check,item,rowHandle,basePath});
+      enrichItems.push({el:item,name:row.f.name,file:row.f,row:rowHandle,needsProbe:()=>rowNeedsProbe(row.f,rowHandle)});
       check.onchange=()=>{update();void refreshReview()};
       watch.onclick=()=>{
         openPreview(row.id,watch,row.f);
@@ -445,8 +548,10 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       }
     };
     no.onclick=()=>box.close();
-    box.onclose=()=>{clearToken();box.remove();if(!jumping){refreshFilters();if(trigger.isConnected)trigger.focus()}};
+    box.onclose=()=>{enrichLife.abort();unsubProgress();clearToken();box.remove();if(!jumping){refreshFilters();if(trigger.isConnected)trigger.focus()}};
     update();document.body.append(box);box.showModal();no.focus();
+    enrichDialogRows(list,enrichItems,enrichLife.signal);
+    unsubProgress=subscribeDeleteProgress(statusEl);
     void refreshReview();
   };
   return sync;

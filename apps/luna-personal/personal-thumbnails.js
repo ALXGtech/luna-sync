@@ -53,9 +53,15 @@ export function thumbnailRows(grid,signal,{local=document.body.dataset.gallery==
     for (const {target,isIntersecting} of entries) {
       const cell=cells.get(target);cell.visible=isIntersecting;
       if (!isIntersecting || signal.aborted || !target.isConnected) continue;
-      const cached=fromCache(cell,latestThumbnailReady(cell.key));
+      const latest=latestThumbnailReady(cell.key);
+      const cached=fromCache(cell,latest);
       const src=cell.direct || cached;
-      if (src) paint(cell,src);else request(cell);
+      if (src) {
+        paint(cell,src);
+        if (cell.direct && !latest && cell.setDuration) request(cell);
+      } else {
+        request(cell);
+      }
     }
   },{root:grid.closest('article')});
   signal.addEventListener('abort',()=>{observer.disconnect();off?.()},{once:true});

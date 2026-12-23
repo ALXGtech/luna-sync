@@ -1,5 +1,5 @@
 // Approved shell, gallery card and viewer layout. No demo data or camera writes.
-import {installGallery,fillRows,viewerLayout,bindTransport,installPlayer,queueLayout,drawJobs} from './personal-design.js';
+import {T,installGallery,fillRows,viewerLayout,bindTransport,installPlayer,queueLayout,drawJobs} from './personal-design.js';
 import {bindLocalDelete,deleteShortcut} from './personal-local-delete.js';
 import {bindCameraClipDelete} from './personal-protected-review.js';
 import {showVideo} from './personal-video.js';
@@ -8,6 +8,7 @@ import {showCaptureMetadata} from './personal-metadata.js';
 import {mountPartialReview} from './personal-partial-review.js';
 import {reviewCandidates} from './personal-import-review.js';
 import {chooseSaveOriginals} from './personal-save-review.js';
+import {createMediaListRow,bindMediaListEnrichment} from './personal-media-row.js';
 import {mountWifiPanel} from './personal-wifi-panel.js';
 import {galleryReconnect} from './personal-gallery-reconnect.mjs';
 import {previewFailure} from './personal-preview-failure.js';
@@ -15,8 +16,12 @@ import {renderTelemetry,freshnessMs} from './personal-telemetry.mjs';
 import {bindHeart} from './personal-viewer-marks.js';
 import {mountWebcamTab} from './personal-webcam-panel.js';
 import {mountShootingTab} from './personal-shooting-panel.js';
-let lastSample,telemetryExpiry;
+import {bindDownloadsBand} from './personal-downloads-band.js';
+let lastSample,telemetryExpiry,activeTab='camera',liveStatus=null,hadConnectionDrop=false,stripTabHooks=null;
 const $ = s => document.querySelector(s), article = $('article'), dlg = $('dialog');
+const stripTpl=document.createElement('template');stripTpl.innerHTML=T.cameraStrip;
+const globalStrip=stripTpl.content.firstElementChild;
+$('header').after(globalStrip);
 const status=$('#status');status.replaceChildren();const queueLink=document.createElement('button'),message=document.createElement('span');queueLink.id='queue-link';queueLink.textContent='Downloads  >  Queue empty';queueLink.title='Open download queue';queueLink.onclick=()=>downloads.click();status.append(queueLink,message);
 const files = new Map();
 const cameraFiles=new Map();
@@ -27,24 +32,148 @@ const previousPage=JSON.parse(sessionStorage.getItem(sessionKey)??'null');
 const contexts=new Map(previousPage?.contexts??[]);
 let captureGallery, pendingConnection, activeSaveReview, leaveActiveTab;
 let recovery, galleryLease, releaseLoss, cameraView, viewerSession, retryNumber=0;
-let startupRead, currentRead, folderStatus, disconnected=false, stopping=Promise.resolve();
+let startupRead, currentRead, disconnected=false, stopping=Promise.resolve();
+function setActiveTab(tab){
+  activeTab=tab;
+  document.body.dataset.page=tab;
+}
+const isLiveStarting=(st=liveStatus)=>st?.state==='starting';
+const isLiveRunning=(st=liveStatus)=>Boolean(st&&st.state!=='starting'&&(st.state==='streaming'||st.state==='stalled'||((st.webcamActive||st.shootingActive)&&st.state!=='off'&&st.state!=='stopped'&&st.state!=='error')));
+const isLiveBusy=(st=liveStatus)=>isLiveStarting(st)||isLiveRunning(st);
+function buildLiveTelemetrySample(st){
+  if(!st)return null;
+  const camera=typeof st.batteryPercent==='number'&&Number.isFinite(st.batteryPercent)
+    ?{level:st.batteryPercent,charging:st.batteryCharging===true}
+    :null;
+  const remote=typeof st.remoteBatteryPercent==='number'&&Number.isFinite(st.remoteBatteryPercent)
+    ?{level:st.remoteBatteryPercent,charging:st.remoteBatteryCharging===true}
+    :null;
+  const storage=st.storage??null;
+  if(!camera&&!remote&&!storage)return null;
+  return {camera,remote,storage,observedAt:st.telemetryObservedAt};
+}
+function clearFileSessionForLive(){
+  activeSaveReview?.abort();
+  recovery?.stop();recovery=undefined;
+  releaseLoss?.();releaseLoss=undefined;
+  galleryLease=undefined;
+  startupRead=undefined;
+  currentRead=undefined;
+  pendingConnection=undefined;
+  retryNumber=0;
+  cameraAvailable=false;
+  cameraFiles.clear();
+  lastSample=null;
+  if(showingJobs)paintJobs();
+}
+function scheduleTelemetryExpiry(strip,sample,connected){
+  clearTimeout(telemetryExpiry);
+  if(!connected||!sample||!strip?.isConnected)return;
+  const age=Date.now()-sample.observedAt;
+  if(!(age>=0&&age<freshnessMs))return;
+  telemetryExpiry=setTimeout(()=>{
+    if(strip.isConnected)renderTelemetry(strip,sample,false);
+  },Math.max(0,sample.observedAt+freshnessMs-Date.now()));
+}
+function repaintGlobalStrip(){
+  if(!globalStrip?.isConnected)return;
+  const connLabel=globalStrip.querySelector('.strip-conn-label');
+  const action=globalStrip.querySelector('button');
+  action.disabled=false;
+  const liveStarting=isLiveStarting();
+  const liveRunning=isLiveRunning();
+  const fileBusy=Boolean(retryNumber||startupRead||pendingConnection);
+  let activeSample=null;
+  let isConnected=false;
+  if(liveStarting){
+    globalStrip.dataset.state='joining';
+    connLabel.textContent='Starting Live...';
+    action.title=action.textContent='Cancel';
+  }else if(liveRunning){
+    const w=liveStatus?.webcamActive===true;
+    const s=liveStatus?.shootingActive===true;
+    const modeLabel=w&&s?'Webcam + Shooting':w?'Webcam':s?'Shooting':'';
+    globalStrip.dataset.state='connected';
+    connLabel.textContent=modeLabel?`Luna Ultra · Live (${modeLabel})`:'Luna Ultra · Live';
+    action.title=action.textContent=w&&s?'Stop Live':w?'Stop Webcam':'Disconnect Live';
+    activeSample=buildLiveTelemetrySample(liveStatus);
+    isConnected=true;
+  }else if(cameraAvailable){
+    globalStrip.dataset.state='connected';
+    connLabel.textContent='Luna Ultra connected';
+    action.title=action.textContent='Disconnect camera';
+    activeSample=lastSample;
+    isConnected=true;
+  }else if(fileBusy){
+    globalStrip.dataset.state='joining';
+    connLabel.textContent=retryNumber?`Reconnecting (${retryNumber}/3)`:'Connecting...';
+    action.title=action.textContent='Cancel';
+  }else{
+    globalStrip.dataset.state='offline';
+    connLabel.textContent='Camera offline';
+    action.title=action.textContent=hadConnectionDrop?'Reconnect':'Connect camera';
+  }
+  renderTelemetry(globalStrip,activeSample,isConnected);
+  scheduleTelemetryExpiry(globalStrip,activeSample,isConnected);
+  const fileState=cameraAvailable?'connected':fileBusy?'joining':'offline';
+  stripTabHooks?.onStateChange?.(fileState);
+}
+globalStrip.querySelector('button').onclick=()=>{
+  if(isLiveRunning()||isLiveStarting()){
+    const w=liveStatus?.webcamActive===true;
+    const s=liveStatus?.shootingActive===true;
+    if(w&&s)void window.personal?.live?.stopAll?.().catch(()=>{});
+    else if(w)void window.personal?.live?.stop?.('webcam').catch(()=>{});
+    else if(s)void window.personal?.live?.stop?.('shooting').catch(()=>{});
+    else void window.personal?.live?.stopAll?.().catch(()=>{});
+    return;
+  }
+  if(pendingConnection){
+    if(stripTabHooks?.onCancelPending)stripTabHooks.onCancelPending();
+    else{disconnected=true;cancelConnection();repaintGlobalStrip()}
+    return;
+  }
+  if(cameraAvailable||retryNumber||startupRead){
+    hadConnectionDrop=false;
+    const hook=cameraAvailable?stripTabHooks?.onDisconnect:(stripTabHooks?.onCancelPending??stripTabHooks?.onDisconnect);
+    if(hook){hook();return}
+    disconnected=true;releaseGalleryLease();return;
+  }
+  if(activeTab==='shooting'||activeTab==='webcam'){
+    const btn=article.querySelector('.lw-session-btn');
+    if(btn&&!btn.disabled)btn.click();
+    else void window.personal?.live?.start?.(activeTab).catch(()=>{});
+    return;
+  }
+  if(activeTab==='camera'){void gallery(false,true);return}
+  disconnected=false;hadConnectionDrop=false;startFileSession(true);repaintGlobalStrip();
+};
+window.personal?.onTelemetry?.(sample=>{
+  if(!sample||!cameraAvailable||isLiveBusy())return;
+  lastSample=sample;
+  repaintGlobalStrip();
+});
 function stopConnection(id){
   if(id&&window.personal?.connect)stopping=window.personal.connectCancel(id).catch(()=>{});
 }
 function retainGallery(id){
   if(!window.personal?.onGalleryLost)return;
   galleryLease=id;recovery=galleryReconnect({read:key=>window.personal.galleryRetry(key),connected:fresh=>{retryNumber=0;rememberCamera(fresh);cameraView?.connected(fresh)},offline:()=>{if(cameraView)cameraView.offline();else releaseGalleryLease()},
-    waiting:attempt=>{activeSaveReview?.abort();retryNumber=attempt;cameraAvailable=false;cameraFiles.clear();lastSample=null;viewerSession?.lost();cameraView?.waiting(attempt);folderStatus?.();if(showingJobs)paintJobs()}});
+    waiting:attempt=>{hadConnectionDrop=true;activeSaveReview?.abort();retryNumber=attempt;cameraAvailable=false;cameraFiles.clear();lastSample=null;viewerSession?.lost();cameraView?.waiting(attempt);repaintGlobalStrip();if(showingJobs)paintJobs()}});
   recovery.arm(id);releaseLoss=window.personal.onGalleryLost(recovery.lost);
 }
 function rememberCamera(items){
-  cameraAvailable=true;lastSample=items.telemetry??null;cameraFiles.clear();
+  const wasAvailable=cameraAvailable;cameraAvailable=true;hadConnectionDrop=false;
+  if(items.telemetry&&(!wasAvailable||!lastSample||items.telemetry.observedAt>=lastSample.observedAt))lastSample=items.telemetry;
+  else if(!wasAvailable)lastSample=null;
+  cameraFiles.clear();
   for(const file of Array.isArray(items)?items:items.files)cameraFiles.set(file.id??file.name,file);
   viewerSession?.connected(Array.isArray(items)?items:items.files);
-  folderStatus?.();
+  repaintGlobalStrip();
   if(showingJobs)paintJobs();
 }
 function startFileSession(manual=false){
+  if(isLiveBusy())return;
   const id=crypto.randomUUID(),read={id};startupRead=read;
   read.result=(async()=>{
     try{
@@ -52,7 +181,7 @@ function startFileSession(manual=false){
       const items=await (manual?window.personal.connect(id):window.personal?.connect?window.personal.wifiStartup(id):null);
       if(startupRead!==read||items==null)return null;
       retainGallery(id);rememberCamera(items);return items;
-    }finally{if(startupRead===read){startupRead=undefined;folderStatus?.()}}
+    }finally{if(startupRead===read){startupRead=undefined;repaintGlobalStrip()}}
   })();
   // The initial view may be local, or may leave before the operation settles.
   read.result.catch(()=>{});
@@ -68,19 +197,19 @@ function releaseGalleryLease(){
   const id=galleryLease??startupRead?.id;galleryLease=undefined;startupRead=undefined;currentRead=undefined;
   retryNumber=0;cameraAvailable=false;cameraFiles.clear();lastSample=null;
   stopConnection(id);
-  folderStatus?.();
+  repaintGlobalStrip();
   if(showingJobs)paintJobs();
 }
 function cancelConnection(){
   const id=pendingConnection;pendingConnection=undefined;
   stopConnection(id);
+  repaintGlobalStrip();
 }
 function leaveGallery(){
   leaveActiveTab?.();leaveActiveTab=null;
   activeSaveReview?.abort();
-  clearTimeout(telemetryExpiry);
   cameraView=undefined;
-  folderStatus=undefined;
+  stripTabHooks=null;
   cancelConnection();
   captureGallery?.();captureGallery=null;
   article.scrollTop=0;
@@ -93,7 +222,7 @@ window.addEventListener('pagehide',()=>{
 });
 let pageToken = 0, previewToken = 0, origin, objectUrl;
 let cameraAvailable=false;
-$('header small').textContent='Luna Sync v1.0.1 · by ALXGtech';
+$('header small').textContent='Luna Sync v1.1.0 · by ALXGtech';
 function button(text, action, parent) {
   const b = document.createElement('button'); b.textContent = text; b.onclick = action; parent.append(b); return b;
 }
@@ -138,12 +267,16 @@ function openDownload(jobId){
 }
 const downloads=navButton('Downloads','downloads',async()=>{
   leaveGallery();
+  setActiveTab('downloads');
   const token=++pageToken;showingJobs=true;files.clear();document.body.classList.remove('camera-gallery');delete document.body.dataset.gallery;
   for(const b of [camera,folder,shooting,webcam,settings])b.classList.remove('active');downloads.classList.add('active');message.textContent='';$('#title').textContent='Downloads';queueLayout(article);
-  mountPartialReview(article,button);paintJobs();focusJobRow();try{await loadJobs();if(pageToken===token)focusJobRow()}catch(e){if(pageToken===token)message.textContent=e.message}
+  const downloadsLife=new AbortController();leaveActiveTab=()=>downloadsLife.abort();
+  repaintGlobalStrip();
+  bindDownloadsBand(article,article.querySelector('#job-list'),selectedJobs,paintJobs,downloadsLife);
+  mountPartialReview(article.querySelector('.downloads-shell')??article,button);paintJobs();focusJobRow();try{await loadJobs();if(pageToken===token)focusJobRow()}catch(e){if(pageToken===token)message.textContent=e.message}
 },$('nav'));
 const shooting=navButton('Shooting','shooting',()=>{
-  leaveGallery();++pageToken;showingJobs=false;files.clear();
+  leaveGallery();setActiveTab('shooting');++pageToken;showingJobs=false;files.clear();
   for(const b of [camera,folder,downloads,webcam,settings])b.classList.remove('active');shooting.classList.add('active');
   document.body.classList.remove('camera-gallery');delete document.body.dataset.gallery;
   $('#title').textContent='Shooting';message.textContent='';
@@ -153,30 +286,50 @@ const shooting=navButton('Shooting','shooting',()=>{
     onOpenDownloads:()=>downloads.click(),
     onMessage:t=>{message.textContent=t},
   });
+  repaintGlobalStrip();
 },$('nav'));
 const webcam=navButton('Webcam','webcam',()=>{
-  leaveGallery();++pageToken;showingJobs=false;files.clear();
+  leaveGallery();setActiveTab('webcam');++pageToken;showingJobs=false;files.clear();
   for(const b of [camera,folder,downloads,shooting,settings])b.classList.remove('active');webcam.classList.add('active');
   document.body.classList.remove('camera-gallery');delete document.body.dataset.gallery;
   $('#title').textContent='Webcam';message.textContent='';
   leaveActiveTab=mountWebcamTab(article,{
     liveApi:window.personal?.live,
+    lunaApi:window.luna,
     onOpenDownloads:()=>downloads.click(),
     onMessage:t=>{message.textContent=t},
   });
+  repaintGlobalStrip();
 },$('nav'));
 const webcamLiveDot=document.createElement('span');
 webcamLiveDot.className='nav-live-badge';webcamLiveDot.textContent='LIVE';webcamLiveDot.hidden=true;
 webcam.append(' ',webcamLiveDot);
+function applyLiveStatus(st){
+  const prevBusy=isLiveBusy(liveStatus);
+  liveStatus=st??null;
+  const nextBusy=isLiveBusy(st);
+  webcamLiveDot.hidden=st?.webcamActive!==true;
+  if(nextBusy&&(!prevBusy||cameraAvailable||startupRead||pendingConnection||retryNumber||galleryLease)){
+    clearFileSessionForLive();
+  }
+  if(st?.state==='error')hadConnectionDrop=true;
+  if(prevBusy&&!nextBusy&&activeTab==='camera'){
+    disconnected=true;
+    void gallery(false);
+    return;
+  }
+  repaintGlobalStrip();
+}
 if(window.personal?.live?.onStatus){
-  window.personal.live.onStatus(st=>{webcamLiveDot.hidden=st?.webcamActive!==true});
-  window.personal.live.status().then(st=>{webcamLiveDot.hidden=st?.webcamActive!==true}).catch(()=>{});
+  window.personal.live.onStatus(applyLiveStatus);
+  window.personal.live.status().then(applyLiveStatus).catch(()=>{});
 }
 const settings=navButton('Settings','settings',async()=>{
-  leaveGallery();const token=++pageToken;showingJobs=false;files.clear();
+  leaveGallery();setActiveTab('settings');const token=++pageToken;showingJobs=false;files.clear();
   for(const b of [camera,folder,downloads,shooting,webcam])b.classList.remove('active');settings.classList.add('active');
   document.body.classList.remove('camera-gallery');delete document.body.dataset.gallery;
   $('#title').textContent='Settings';message.textContent='';
+  repaintGlobalStrip();
   article.innerHTML='<h1 class="sr-only-heading">Settings</h1><section class="panel settings-folder-panel"><h3>PC/NAS media folder</h3><p id="path" class="settings-path-box"></p><div class="settings-control-row"></div><div class="settings-options wifi-divider"></div></section>';
   mountWifiPanel(article,window.personal);
   const folderPanel=article.querySelector('.settings-folder-panel'),folderActions=folderPanel.querySelector('.settings-control-row'),folderOptions=folderPanel.querySelector('.settings-options');
@@ -418,6 +571,7 @@ function confirmResumePaused(name){
 }
 function confirmCancel(items){
   const d=document.createElement('dialog'),head=document.createElement('div'),title=document.createElement('h2'),list=document.createElement('ul');
+  const enrichLife=new AbortController(),enrichItems=[];
   head.className='dialog-head';list.className='dialog-list';
   title.textContent='Cancel downloads?';d.setAttribute('aria-label',title.textContent);
   const close=button('×',()=>d.close(),head);close.className='dismiss';close.setAttribute('aria-label','Close review');
@@ -426,9 +580,19 @@ function confirmCancel(items){
   let bytes=0;
   for(const i of items){
     const li=document.createElement('li'),root=i.root??jobs.get(i.id)?.root;
-    const statusNote=i.eligible?'':(i.reason?` | Excluded (${i.reason})`:' | Excluded');
-    li.textContent=`#${i.id} ${i.path??(root?root+'\\'+i.name:i.name)} | ${i.state} | ${i.bytes===null?'Size unknown':formatByteSpan(i.bytes)}${statusNote}`;
-    list.append(li);if(i.eligible)bytes+=i.bytes;
+    const statusNote=i.eligible?'':(i.reason?`Excluded (${i.reason})`:'Excluded');
+    const pathText=i.path??(root?root+'\\'+i.name:'');
+    const note=[`#${i.id}`,i.state,pathText,statusNote].filter(Boolean).join(' \u00b7 ');
+    const mediaRow=createMediaListRow({
+      compact:true,
+      name:i.name,
+      bytes:i.bytes,
+      sizeText:i.bytes===null?'Size unknown':formatByteSpan(i.bytes),
+      note,
+    });
+    li.append(mediaRow.el);list.append(li);
+    enrichItems.push({el:li,name:i.name,row:mediaRow});
+    if(i.eligible)bytes+=i.bytes;
   }
   const summary=document.createElement('p');summary.textContent=`Space to free: ${formatByteSpan(bytes)}`;d.append(summary);
   const actions=document.createElement('div');actions.className='actions';
@@ -439,8 +603,16 @@ function confirmCancel(items){
   del.disabled=!items.some(i=>i.eligible);
   d.append(actions);
   document.body.append(d);return new Promise(resolve=>{
-    d.onclose=()=>{const decision=d.returnValue||'dismiss';d.remove();resolve(decision)};
+    d.onclose=()=>{enrichLife.abort();const decision=d.returnValue||'dismiss';d.remove();resolve(decision)};
     d.showModal();keep.focus();
+    bindMediaListEnrichment({
+      root:list,
+      items:enrichItems,
+      signal:enrichLife.signal,
+      resolveCached:typeof window.personal?.cachedMediaMeta==='function'
+        ?names=>window.personal.cachedMediaMeta(names)
+        :undefined,
+    });
   });
 }
 async function cancel(scope,ids){
@@ -500,7 +672,7 @@ function paintJobs(){
   if(showingJobs)drawJobs(article,jobs,{repaint:paintJobs,details:j=>{
     const rowCtx={...ctx,retryFailedReason:retryFailures.get(j.id),removing:removingIds.has(j.id),queuedResume:pendingResumes.has(j.id)};
     return spaceReports.has(j)?`${details({...j,reason:null},performance.now(),rowCtx)} | ${spaceReports.get(j)}`:details(j,performance.now(),rowCtx);
-  },selected:selectedJobs,toggle,targets,run,cancel,cancelReady:!editPending&&!!window.personal?.cancelReview,clearFinished:!editPending&&window.personal?.queueClearFinished?clearFinished:null,cameraAvailable,cameraByName,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused});
+  },selected:selectedJobs,toggle,targets,run,cancel,cancelReady:!editPending&&!!window.personal?.cancelReview,clearFinished:!editPending&&window.personal?.queueClearFinished?clearFinished:null,cameraAvailable,cameraByName,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused,canStartQueued:!workerPending&&!savePending});
 }
 async function loadJobs(){
   const request=++historyRequest,revision=queueRevision,{jobs:rows}=await window.personal.jobs();
@@ -513,7 +685,10 @@ async function loadJobs(){
   }
   for(const row of rows){
     const live=jobs.get(row.id);
-    if(jobRevision.get(row.id)>revision)jobs.set(row.id,{...row,...live,actions:live.actions??[]});
+    if(jobRevision.get(row.id)>revision){
+      const mergedActions=live.actions?.length?live.actions:(row.state===live.state?row.actions??[]:[]);
+      jobs.set(row.id,{...row,...live,actions:mergedActions});
+    }
     else if(row.state==='Claimed'&&['Transferring','Verifying','Pausing','Restoring'].includes(live?.state))jobs.set(row.id,{...row,...live,actions:row.actions??[]});
     else if(row.state===live?.state&&row.bytes===live.bytes)jobs.set(row.id,{...row,sampled:live.sampled,rate:live.rate});
     else jobs.set(row.id,row);
@@ -540,7 +715,7 @@ async function saveOriginal(ids,notice,selectionCurrent=()=>true,selectionSignal
       const review=await window.personal.saveReview(ids);token=review.token;
       if(!current())throw Error('Selection changed. Review again.');
       report('');
-      const chosen=await chooseSaveOriginals(review,signal);
+      const chosen=await chooseSaveOriginals(review,signal,{resolveFile:cameraFileForName});
       if(!current())throw Error('Selection changed. Review again.');
       if(!chosen)return;
       const consent=token;token=null;saving();
@@ -675,7 +850,7 @@ function cameraFileForName(name){
   const list=[...cameraFiles.values()];
   return list.find(f=>f.href==='/storage_internal/DCIM/Camera01/'+name)||list.find(f=>f.name===name);
 }
-async function showPendingCameraDelete(strip,valid,onRefresh){
+async function showPendingCameraDelete(head,valid,onRefresh){
   if(!window.personal?.cameraDeleteCheck)return;
   let result;
   try{result=await window.personal.cameraDeleteCheck()}catch{return}
@@ -703,13 +878,14 @@ async function showPendingCameraDelete(strip,valid,onRefresh){
       },actions);
     }
   };
-  panel.append(title,list,actions);strip.after(panel);paint(result);
+  panel.append(title,list,actions);if(head)head.after(panel);else article.prepend(panel);paint(result);
 }
 function review(kind,names,submit,recycleSet){
   reviewCandidates(kind,names.map(cameraFileForName).filter(Boolean),submit,openClip,{recycleSet});
 }
 async function gallery(local,explicit=false) {
   leaveGallery();
+  setActiveTab(local?'folder':'camera');
   showingJobs=false;for(const b of [downloads,shooting,webcam,settings])b.classList.remove('active');
   const token = ++pageToken; files.clear();
   document.body.classList.toggle('camera-gallery',!local); document.body.dataset.gallery = local ? 'folder' : 'camera';
@@ -717,34 +893,45 @@ async function gallery(local,explicit=false) {
   $('#title').textContent = local ? folder.textContent : camera.textContent;
   message.textContent = '';
   if (local) {
-    const strip=installGallery(article,true),connection=strip.querySelector('.strip-item').lastChild;
+    const head=installGallery(article,true);
     const path=$('#path');path.textContent='Reading folder...';
     const panel=$('.panel'),choices=panel.querySelectorAll('[data-import-action]'),meta=panel.querySelector('.folder-meta')??panel.querySelector('b');
     if(meta.classList?.contains('folder-meta'))meta.append(path);else{meta.textContent='PC/NAS media folder';meta.after(path)}
-    const action=strip.querySelector('button');action.disabled=false;strip.after(panel);
+    head.querySelector('h1').after(panel);
     let root,inspection;
-    folderStatus=()=>{
-      const busy=retryNumber||startupRead;
-      strip.dataset.state=cameraAvailable?'connected':busy?'joining':'offline';panel.dataset.state=strip.dataset.state;
-      connection.textContent=cameraAvailable?'Luna Ultra connected':retryNumber?`Reconnecting (${retryNumber}/3)`:busy?'Connecting':'Camera offline';
-      action.title=action.textContent=cameraAvailable?'Disconnect camera':busy?'Cancel':'Connect camera';
-      renderTelemetry(strip,lastSample,cameraAvailable);clearTimeout(telemetryExpiry);
-      if(cameraAvailable&&lastSample)telemetryExpiry=setTimeout(()=>renderTelemetry(strip,lastSample,false),Math.max(0,lastSample.observedAt+freshnessMs-Date.now()));
-      if(!cameraAvailable){inspection=null;for(const b of choices)b.disabled=true}
-      else if(root&&!inspection){const request=inspection={};const valid=()=>pageToken===token&&inspection===request&&cameraAvailable;
-        bindImportActions(root,token,valid).catch(e=>{if(valid())message.textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'')})}
+    stripTabHooks={
+      onStateChange:state=>{
+        panel.dataset.state=state;
+        if(!cameraAvailable){inspection=null;for(const b of choices)b.disabled=true}
+        else if(root&&!inspection){const request=inspection={};const valid=()=>pageToken===token&&inspection===request&&cameraAvailable;
+          bindImportActions(root,token,valid).catch(e=>{if(valid())message.textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'')})}
+      },
     };
-    action.onclick=()=>{if(cameraAvailable||retryNumber||startupRead){disconnected=true;releaseGalleryLease()}else{disconnected=false;startFileSession(true);folderStatus()}};folderStatus();
-    return bindGalleryFolder(token,path=>{root=path;folderStatus()});
+    repaintGlobalStrip();
+    return bindGalleryFolder(token,p=>{root=p;repaintGlobalStrip()});
   }
-  if(explicit)disconnected=false;
+  if(isLiveBusy()){
+    const w=liveStatus?.webcamActive===true;
+    const s=liveStatus?.shootingActive===true;
+    const targetTab=w?'webcam':s?'shooting':'webcam';
+    const tabLabel=w?'Webcam':'Shooting';
+    article.innerHTML=`<section class="camera-start"><img class="camera-start-art" alt="" aria-hidden="true"><h1>Camera Gallery</h1><p role="status">Live camera session is active. Stop Live to browse Camera Gallery.</p><button type="button" class="primary">Return to ${tabLabel}</button></section>`;
+    article.querySelector('.camera-start-art').src=new URL('./luna-camera-mark.svg',import.meta.url).href;
+    article.querySelector('button').onclick=()=>(targetTab==='webcam'?webcam:shooting).click();
+    repaintGlobalStrip();
+    return;
+  }
+  if(explicit){disconnected=false;hadConnectionDrop=false}
   const starting=startupRead,retained=galleryLease,id=starting?.id??retained??crypto.randomUUID();
+  const cancelPending=()=>{++pageToken;disconnected=true;hadConnectionDrop=false;cameraView=undefined;releaseGalleryLease();cancelConnection();prompt('Camera offline',false).focus()};
   function prompt(text,busy){
     captureGallery?.();captureGallery=null;files.clear();clearTimeout(telemetryExpiry);
     article.innerHTML='<section class="camera-start"><img class="camera-start-art" alt="" aria-hidden="true"><h1>Camera Gallery</h1><p role="status"></p><button></button></section>';
     article.querySelector('.camera-start-art').src=new URL('./luna-camera-mark.svg',import.meta.url).href;
     article.querySelector('p').textContent=text;const b=article.querySelector('button');b.textContent=busy?'Cancel':'Connect camera';b.className=busy?'':'primary';
-    b.onclick=busy?()=>{++pageToken;disconnected=true;cameraView=undefined;releaseGalleryLease();cancelConnection();prompt('Camera offline',false).focus()}:()=>gallery(false,true);
+    b.onclick=busy?cancelPending:()=>gallery(false,true);
+    stripTabHooks=busy?{onCancelPending:cancelPending}:null;
+    repaintGlobalStrip();
     return b;
   }
   prompt('Connecting',true);
@@ -755,20 +942,19 @@ async function gallery(local,explicit=false) {
     else if(retained&&!retryNumber){try{items=await currentCatalog(id)}catch(e){if(!retryNumber)throw e}}
     else if(retained)items=undefined;
     else if(disconnected)items=null;
-    else {await stopping;if(pageToken!==token)return;pendingConnection=id;items=await (window.personal?.connect ? window.personal.connect(id) : window.luna.listFiles())}
+    else {await stopping;if(pageToken!==token)return;pendingConnection=id;repaintGlobalStrip();items=await (window.personal?.connect ? window.personal.connect(id) : window.luna.listFiles())}
     if(pageToken!==token)return;
-    pendingConnection=undefined;
+    pendingConnection=undefined;repaintGlobalStrip();
     if(items===null){prompt('Camera offline',false);return}
     const offline=()=>{
-      disconnected=true;releaseGalleryLease();prompt('Camera offline',false);
+      disconnected=true;hadConnectionDrop=false;releaseGalleryLease();prompt('Camera offline',false);
     };
     const connected=fresh=>{
-      const strip=installGallery(article,false),connection=strip.querySelector('.strip-item').lastChild;
+      const head=installGallery(article,false);
       populate(Array.isArray(fresh)?fresh:fresh.files,false);rememberCamera(fresh);
-      renderTelemetry(strip,lastSample,true);clearTimeout(telemetryExpiry);
-      if(lastSample)telemetryExpiry=setTimeout(()=>renderTelemetry(strip,lastSample,false),Math.max(0,lastSample.observedAt+freshnessMs-Date.now()));
-      strip.dataset.state='connected';connection.textContent='Luna Ultra connected';const b=strip.querySelector('button');b.disabled=false;b.onclick=()=>{++pageToken;offline()};
-      void showPendingCameraDelete(strip,()=>pageToken===token&&document.body.dataset.gallery==='camera',()=>gallery(false));
+      stripTabHooks={onDisconnect:()=>{++pageToken;offline()}};
+      repaintGlobalStrip();
+      void showPendingCameraDelete(head,()=>pageToken===token&&document.body.dataset.gallery==='camera',()=>gallery(false));
     };
     cameraView={connected,offline,waiting:attempt=>prompt(`Reconnecting (${attempt}/3)`,true)};
     if(!starting&&!retained&&window.personal?.connect)retainGallery(id);

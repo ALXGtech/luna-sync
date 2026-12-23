@@ -5,8 +5,27 @@ import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { logMainWarn, logMainError } from '../infrastructure/loggerService'
 import { getFfmpegPath } from '../platform/ffmpeg/pipeline'
+import { parseFfmpegDuration } from '../storage/localCaptureDate.ts'
 
 const execFileAsync = promisify(execFile)
+
+const MAX_GENERATED_DURATIONS = 512
+const generatedDurations = new Map<string, number>()
+
+function recordGeneratedDuration(destPath: string, seconds: number): void {
+  if (!Number.isFinite(seconds) || seconds <= 0) return
+  if (!generatedDurations.has(destPath) && generatedDurations.size >= MAX_GENERATED_DURATIONS) {
+    const oldest = generatedDurations.keys().next().value
+    if (oldest !== undefined) generatedDurations.delete(oldest)
+  }
+  generatedDurations.set(destPath, seconds)
+}
+
+export function consumeGeneratedDuration(destPath: string): number | undefined {
+  const value = generatedDurations.get(destPath)
+  generatedDurations.delete(destPath)
+  return value
+}
 
 /** 临时文件路径：下载完成前先写 .tmp，完成后 rename 到最终路径 */
 function partialPathFor(destination: string): string {
@@ -249,6 +268,7 @@ export async function generateVideoThumbnail(
   const dest = path.join(thumbDir, `${safeId(fileId)}${THUMB_EXT}`)
   const tmp = partialPathFor(dest)
   const ffmpegPath = getFfmpegPath()
+  generatedDurations.delete(dest)
 
   try {
     const remote = isRemoteHttp(sourcePath)
@@ -270,7 +290,9 @@ export async function generateVideoThumbnail(
     let lastError: unknown
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        await execFileAsync(ffmpegPath, args, { timeout: 15000, ...(remote ? { env: directHttpEnv() } : {}) })
+        const { stderr } = await execFileAsync(ffmpegPath, args, { timeout: 15000, ...(remote ? { env: directHttpEnv() } : {}) })
+        const duration = parseFfmpegDuration(typeof stderr === 'string' ? stderr : String(stderr ?? ''))
+        if (duration !== undefined) recordGeneratedDuration(dest, duration)
         lastError = undefined
         break
       } catch (err) {
@@ -288,6 +310,7 @@ export async function generateVideoThumbnail(
     if (lastError) throw lastError
     await fs.rename(tmp, dest)
   } catch (err) {
+    generatedDurations.delete(dest)
     await fs.rm(tmp, { force: true, maxRetries: 3 })
     throw err
   }

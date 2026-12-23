@@ -1,5 +1,6 @@
 import { ipcRenderer, contextBridge, webUtils } from 'electron'
 import type {PersonalWifiBinding, PersonalWifiConsents} from '../src/shared/types/settings'
+import type {CameraTelemetrySample} from './devices/insta360/lunaBleCodec'
 import type {
   AppSettings,
   CameraMediaSourceFilePage,
@@ -401,10 +402,10 @@ const lunaApi: LunaApi & { exportTask: LunaExportTaskApi } = {
     ipcRenderer.on('luna:connection-lost', listener)
     return () => ipcRenderer.off('luna:connection-lost', listener)
   },
-  onThumbnailReady: (callback: (data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null }) => void) => {
+  onThumbnailReady: (callback: (data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null; duration?: number }) => void) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null },
+      data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null; duration?: number },
     ): void => callback(data)
     ipcRenderer.on('luna:thumbnail-ready', listener)
     return () => ipcRenderer.off('luna:thumbnail-ready', listener)
@@ -611,6 +612,7 @@ contextBridge.exposeInMainWorld('personal',{
   localDeleteReview:(key:string|string[])=>ipcRenderer.invoke('personal:localDeleteReview',key),
   localDeleteDecision:(token:string,yes:boolean)=>ipcRenderer.invoke('personal:localDeleteDecision',token,yes),
   releasePreview: (source: string) => ipcRenderer.invoke('personal:releasePreview', source),
+  openScrubPreview: (id: string) => ipcRenderer.invoke('personal:openScrubPreview', id),
   inspect:()=>ipcRenderer.invoke('personal:inspect'),
   locateReview:(candidate:string)=>ipcRenderer.invoke('personal:locateReview',candidate),
   locateApply:(candidate:string,token:string)=>ipcRenderer.invoke('personal:locateApply',candidate,token),
@@ -618,6 +620,11 @@ contextBridge.exposeInMainWorld('personal',{
   cameraDeleteDecision:(token:string,confirm:boolean)=>ipcRenderer.invoke('personal:cameraDeleteDecision',token,confirm),
   cameraDeleteCheck:(journalId?:string)=>ipcRenderer.invoke('personal:cameraDeleteCheck',journalId),
   cameraDeleteDismiss:(journalId:string)=>ipcRenderer.invoke('personal:cameraDeleteDismiss',journalId),
+  onCameraDeleteProgress:(listener:(event:{phase:'review'|'delete',done:number,total:number,name:string})=>void)=>{
+    const receive=(_e:Electron.IpcRendererEvent,data:{phase:'review'|'delete',done:number,total:number,name:string})=>listener(data)
+    ipcRenderer.on('personal:cameraDeleteProgress',receive)
+    return ()=>ipcRenderer.removeListener('personal:cameraDeleteProgress',receive)
+  },
   queueAction:(action:string,ids:(number|string)[])=>ipcRenderer.invoke('personal:queueAction',action,ids),
   queueClearFinished:()=>ipcRenderer.invoke('personal:queueClearFinished'),
   restartReview:(id:number|string)=>ipcRenderer.invoke('personal:restartReview',id),
@@ -628,12 +635,18 @@ contextBridge.exposeInMainWorld('personal',{
   partialDecision:(id:string,index:number,action:string)=>ipcRenderer.invoke('personal:partialDecision',id,index,action),
   order:(kind:string,snapshot:unknown,names:string[])=>ipcRenderer.invoke('personal:order',kind,snapshot,names),
   catalogSize:(id:string,version:number)=>ipcRenderer.invoke('personal:catalogSize',id,version),
+  cachedMediaMeta:(names:string[])=>ipcRenderer.invoke('personal:cachedMediaMeta',names),
   wifiPreferences:():Promise<{binding:PersonalWifiBinding|null,consents:PersonalWifiConsents}>=>ipcRenderer.invoke('personal:wifiPreferences'),
   wifiStartup:(id:string):Promise<PersonalCatalog|null>=>ipcRenderer.invoke('personal:wifiStartup',id,true),
   galleryRetry:(id:string):Promise<PersonalCatalog>=>ipcRenderer.invoke('personal:galleryRetry',id),
   viewerPhoto:(id:string):Promise<string|{source:string,name:string,size:number|null,streamed:true}>=>ipcRenderer.invoke('personal:viewerPhoto',id),
   galleryCurrent:(id:string):Promise<PersonalCatalog>=>ipcRenderer.invoke('personal:galleryCurrent',id),
   onGalleryLost:(listener:(id:string)=>void)=>{const receive=(_e:Electron.IpcRendererEvent,id:string)=>listener(id);ipcRenderer.on('personal:galleryLost',receive);return ()=>ipcRenderer.removeListener('personal:galleryLost',receive)},
+  onTelemetry:(listener:(sample:CameraTelemetrySample)=>void)=>{
+    const receive=(_e:Electron.IpcRendererEvent,sample:CameraTelemetrySample)=>listener(sample)
+    ipcRenderer.on('personal:telemetry',receive)
+    return ()=>ipcRenderer.removeListener('personal:telemetry',receive)
+  },
   connectCancel:(id:string)=>ipcRenderer.invoke('personal:connectCancel',id),
   wifiSetConsent:(binding:PersonalWifiBinding,key:keyof PersonalWifiConsents,value:boolean):Promise<PersonalWifiConsents>=>ipcRenderer.invoke('personal:wifiSetConsent',binding,key,value),
   wifiInventory:()=>ipcRenderer.invoke('personal:wifiInventory'),wifiBind:(b:PersonalWifiBinding & {requireRoute?:boolean,ssid?:string}):Promise<void>=>ipcRenderer.invoke('personal:wifiBind',b),
@@ -655,6 +668,14 @@ contextBridge.exposeInMainWorld('personal',{
      setWebcamOutput:(opts:unknown)=>ipcRenderer.invoke('personal:liveSetWebcamOutput',opts),
      getGimbalPresets:()=>ipcRenderer.invoke('personal:liveGetGimbalPresets'),
      saveGimbalPreset:(slot:'A'|'B'|'C',angle:{pitch:number,yaw:number}|null)=>ipcRenderer.invoke('personal:liveSaveGimbalPreset',slot,angle),
+     getLastShootingState:()=>ipcRenderer.invoke('personal:liveGetLastShootingState'),
+     saveLastShootingState:()=>ipcRenderer.invoke('personal:liveSaveLastShootingState'),
+     resumeLastPosition:()=>ipcRenderer.invoke('personal:liveResumeLastPosition'),
+     listRecentClips:()=>ipcRenderer.invoke('personal:liveListRecentClips'),
+     probeRecentClipMeta:(clip:{path:string;url:string;previewUrl?:string|null;name:string;kind:'video'|'photo';verifiedPreviewPair?:boolean})=>ipcRenderer.invoke('personal:liveProbeRecentClipMeta',clip),
+     openRecentClipPreview:(clip:{path:string;url:string;previewUrl?:string|null;name:string;kind:'video'|'photo'})=>ipcRenderer.invoke('personal:liveOpenRecentClip',clip),
+     closeRecentClipPreview:(source:string)=>ipcRenderer.invoke('personal:liveCloseRecentClip',source),
+     deleteRecentClip:(cameraPath:string)=>ipcRenderer.invoke('personal:liveDeleteRecentClip',cameraPath),
      onStatus:(listener:(status:unknown)=>void)=>{
        const receive=(_e:Electron.IpcRendererEvent,data:unknown)=>listener(data)
        ipcRenderer.on('personal:liveStatusChanged',receive)

@@ -146,6 +146,11 @@ export interface WorkspaceSegmentationModelStatus {
   sizeBytes: number
 }
 
+export interface CachedMediaMeta {
+  thumbnailUrl: string | null
+  duration: number | null
+}
+
 export interface LunaApi {
   isPackaged: boolean
   lunaKaHttpClient: LunaKaHttpClientApi
@@ -399,7 +404,7 @@ export interface LunaApi {
   onWorkspaceSegmentationProgress(callback: (progress: WorkspaceSegmentationProgress) => void): () => void
   onWorkspaceSubtitleProgress(callback: (progress: WorkspaceSubtitleProgress) => void): () => void
   onConnectionLost(callback: () => void): () => void
-  onThumbnailReady(callback: (data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null }) => void): () => void
+  onThumbnailReady(callback: (data: { fileId: string; fileName?: string; downloadName?: string; cacheFilePath: string | null; thumbnailUrl: string | null; duration?: number }) => void): () => void
   onVideoFrameRateReady(callback: (data: { fileId: string; fileName: string; frameRate: number | null; duration?: number | null; dolbyVision?: boolean | null; dolbyVisionProfile?: number | null; iLog?: boolean | null }) => void): () => void
   checkForUpdates(): Promise<UpdateInfo | null>
   listReleaseNotes(): Promise<ReleaseNoteItem[]>

@@ -83,6 +83,7 @@ export function failure(reason){
 export function details(j,now=performance.now(),context){
   const parts=[j.state,j.root??j.role];
   if(valid(j.bytes))parts.push(size(j.bytes)+(valid(j.total)?' / '+size(j.total):''));
+  else if(valid(j.total))parts.push(size(j.total));
   if(j.state==='Transferring'&&valid(j.bytes)&&j.total>0&&j.bytes<=j.total)
     parts.push(Math.floor(100*j.bytes/j.total)+'%');
   if(j.state==='Transferring'&&j.rate>0&&now-j.sampled<staleMs){

@@ -3,13 +3,21 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { IpcContext } from './context'
 import {
+  closePersonalRecentClipPreview,
+  deletePersonalRecentClip,
   getPersonalGimbalPresets,
+  getPersonalLastShootingState,
   getPersonalLiveDriverStatus,
   getPersonalLiveNetworkAdvice,
   getPersonalLiveStatus,
   getPersonalLiveWebcamOutput,
+  listPersonalRecentClips,
+  openPersonalRecentClipPreview,
+  probePersonalRecentClipMeta,
   registerPersonalLiveDriver,
+  resumePersonalLastPosition,
   savePersonalGimbalPreset,
+  savePersonalLastShootingState,
   sendPersonalLiveCommand,
   setPersonalLiveCloseOtherClients,
   setPersonalLiveWebcamOutput,
@@ -123,5 +131,73 @@ export function register(ctx: IpcContext): void {
       ? { pitch: Number((angle as { pitch?: unknown }).pitch), yaw: Number((angle as { yaw?: unknown }).yaw) }
       : null
     return savePersonalGimbalPreset(slot, val)
+  })
+
+  ipcMain.handle('personal:liveGetLastShootingState', (e) => {
+    assertTrusted(e)
+    return getPersonalLastShootingState()
+  })
+
+  ipcMain.handle('personal:liveSaveLastShootingState', (e) => {
+    assertTrusted(e)
+    return savePersonalLastShootingState()
+  })
+
+  ipcMain.handle('personal:liveResumeLastPosition', (e) => {
+    assertTrusted(e)
+    return resumePersonalLastPosition()
+  })
+
+  ipcMain.handle('personal:liveListRecentClips', (e) => {
+    assertTrusted(e)
+    return listPersonalRecentClips()
+  })
+
+  ipcMain.handle('personal:liveProbeRecentClipMeta', (e, raw: unknown) => {
+    assertTrusted(e)
+    if (!raw || typeof raw !== 'object') {
+      return { bytes: null, duration: null, thumbnailUrl: null, authBlocked: false }
+    }
+    const obj = raw as Record<string, unknown>
+    const clipPath = typeof obj.path === 'string' ? obj.path : ''
+    const url = typeof obj.url === 'string' ? obj.url : ''
+    const previewUrl = typeof obj.previewUrl === 'string' && /^https?:\/\//i.test(obj.previewUrl) ? obj.previewUrl : null
+    const name = typeof obj.name === 'string' ? obj.name : ''
+    const kind = obj.kind === 'photo' ? 'photo' : (obj.kind === 'video' ? 'video' : null)
+    if (!clipPath || !url || !name || !kind) {
+      return { bytes: null, duration: null, thumbnailUrl: null, authBlocked: false }
+    }
+    return probePersonalRecentClipMeta({
+      path: clipPath,
+      url,
+      previewUrl,
+      name,
+      kind,
+      verifiedPreviewPair: obj.verifiedPreviewPair === true,
+    })
+  })
+
+  ipcMain.handle('personal:liveOpenRecentClip', (e, raw: unknown) => {
+    assertTrusted(e)
+    if (!raw || typeof raw !== 'object') throw new Error('Invalid recent clip')
+    const obj = raw as Record<string, unknown>
+    const clipPath = typeof obj.path === 'string' ? obj.path : ''
+    const url = typeof obj.url === 'string' ? obj.url : ''
+    const previewUrl = typeof obj.previewUrl === 'string' && /^https?:\/\//i.test(obj.previewUrl) ? obj.previewUrl : null
+    const name = typeof obj.name === 'string' ? obj.name : ''
+    const kind = obj.kind === 'photo' ? 'photo' : (obj.kind === 'video' ? 'video' : null)
+    if (!clipPath || !url || !name || !kind) throw new Error('Invalid recent clip')
+    return openPersonalRecentClipPreview(e.sender, { path: clipPath, url, previewUrl, name, kind })
+  })
+
+  ipcMain.handle('personal:liveCloseRecentClip', (e, source: unknown) => {
+    assertTrusted(e)
+    return closePersonalRecentClipPreview(typeof source === 'string' ? source : undefined)
+  })
+
+  ipcMain.handle('personal:liveDeleteRecentClip', (e, cameraPath: unknown) => {
+    assertTrusted(e)
+    if (typeof cameraPath !== 'string') throw new Error('Invalid clip path')
+    return deletePersonalRecentClip(cameraPath)
   })
 }

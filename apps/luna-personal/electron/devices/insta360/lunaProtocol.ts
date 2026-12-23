@@ -1,8 +1,9 @@
 import { DEFAULT_DEVICE } from '../definitions/deviceDefaults'
 import { logMainDebug, logMainInfo, logMainWarn, logMainError } from '../../infrastructure/loggerService'
+import { isTcpFrameDebugEnabled } from './insta360TcpCodec'
 import { Insta360TcpSession, probeInsta360ControlResponse, type Insta360VideoFrameListener } from './insta360TcpProtocol'
 import { LunaPreviewControl } from './lunaPreviewControl'
-import { buildGetOptionsRequest, cameraBatteryPercent, LUNA_COMMAND } from './lunaBleCodec'
+import { buildGetOptionsRequest, cameraTelemetryInfo, type CameraBatteryInfo, type CameraTelemetryInfo, LUNA_COMMAND } from './lunaBleCodec'
 import { parseLunaFilePaths } from './lunaMediaIndex'
 import type { CameraDeleteResult, ConnectionStatus, DeviceStorageOption, LunaFile } from '../../../src/shared/types'
 
@@ -140,14 +141,14 @@ export class LunaClient {
     this.keepAliveFailures = 0
     this.keeperTimer = setInterval(async () => {
       if (this.keepAliveInFlight) {
-        logMainDebug(`[保活] 上一次保活仍在执行，跳过本轮`, { host: this.host })
+        if (isTcpFrameDebugEnabled()) logMainDebug(`[保活] 上一次保活仍在执行，跳过本轮`, { host: this.host })
         return
       }
       this.keepAliveInFlight = true
       try {
         await this.keepAliveTick()
         this.keepAliveFailures = 0
-        logMainDebug(`[保活] 保活成功`, { host: this.host })
+        if (isTcpFrameDebugEnabled()) logMainDebug(`[保活] 保活成功`, { host: this.host })
       } catch (error) {
         this.keepAliveFailures += 1
         logMainWarn(`[保活] 保活失败`, {
@@ -281,13 +282,25 @@ export class LunaClient {
     })
   }
 
-  async personalBatteryPercent(): Promise<number|null> {
-    const session=this.controlSession
+  async personalTelemetryInfo(): Promise<CameraTelemetryInfo | null> {
+    const session = this.controlSession
     if (!session?.isOpen) return null
     try {
-      const reply=await session.sendCommand(LUNA_COMMAND.GET_OPTIONS,buildGetOptionsRequest([11]),1500)
-      return reply.code===200 && (reply.kind===2 || reply.kind===3) && reply.checksumOk===true ? cameraBatteryPercent(reply.body) : null
-    } catch { return null } // Optional telemetry must not discard an accepted file list.
+      const reply = await session.sendCommand(LUNA_COMMAND.GET_OPTIONS, buildGetOptionsRequest([11, 20, 176, 177, 180]), 1500)
+      if (reply.code !== 200 || (reply.kind !== 2 && reply.kind !== 3) || reply.checksumOk !== true) return null
+      const info = cameraTelemetryInfo(reply.body)
+      return info.camera || info.remote || info.storage ? info : null
+    } catch {
+      return null // Optional telemetry must not discard an accepted file list or live stream.
+    }
+  }
+
+  async personalBatteryInfo(): Promise<CameraBatteryInfo | null> {
+    return (await this.personalTelemetryInfo())?.camera ?? null
+  }
+
+  async personalBatteryPercent(): Promise<number | null> {
+    return (await this.personalBatteryInfo())?.level ?? null
   }
 
   async stopLiveStream(): Promise<void> {

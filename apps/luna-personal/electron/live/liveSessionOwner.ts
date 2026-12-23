@@ -23,6 +23,7 @@ import {
   type ShootingModeName,
   type TrackingBox,
 } from './lunaLiveProtocol.ts'
+import type { CameraStorageInfo, CameraTelemetryInfo } from '../devices/insta360/lunaBleCodec.ts'
 
 export type LiveConsumer = 'webcam' | 'shooting'
 export type LiveSessionState = 'off' | 'starting' | 'streaming' | 'stalled' | 'stopped' | 'error'
@@ -44,6 +45,11 @@ export interface LiveSessionStatus {
   gimbalAngle: GimbalAngle | null
   trackingBox: TrackingBox | null
   batteryPercent: number | null
+  batteryCharging: boolean | null
+  remoteBatteryPercent: number | null
+  remoteBatteryCharging: boolean | null
+  storage: CameraStorageInfo | null
+  telemetryObservedAt: number | null
   message: string
   error: string | null
 }
@@ -94,7 +100,7 @@ export interface LiveSessionOwnerDeps {
     onFrame: (frame: Buffer) => void,
     onLost: (reason: string) => void,
     onTracking?: (box: TrackingBox) => void,
-    onBattery?: (percent: number | null) => void,
+    onBattery?: (sample: number | { level: number; charging: boolean } | CameraTelemetryInfo | null) => void,
   ) => Promise<LiveTransportHandle>
   onStatusChanged?: (status: LiveSessionStatus) => void
   stallTimeoutMs?: number
@@ -118,6 +124,8 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
   let activeRecordMode: ShootingModeName = 'video'
   let lastTrackPublishAt = 0
   let trackPendingTarget: { cx: number; cy: number; until: number } | null = null
+  let pausedForReview = false
+  let resumeGraceAt = 0
 
   let status: LiveSessionStatus = {
     state: 'off',
@@ -136,6 +144,11 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
     gimbalAngle: null,
     trackingBox: null,
     batteryPercent: null,
+    batteryCharging: null,
+    remoteBatteryPercent: null,
+    remoteBatteryCharging: null,
+    storage: null,
+    telemetryObservedAt: null,
     message: 'Live preview is off',
     error: null,
   }
@@ -172,9 +185,9 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
   function startStallTimer(): void {
     clearStallTimer()
     stallTimer = setInterval(() => {
-      if (!transport || consumers.size === 0) return
+      if (!transport || consumers.size === 0 || pausedForReview) return
       const now = Date.now()
-      const ref = status.lastFrameAt ?? fpsWindowStart
+      const ref = Math.max(status.lastFrameAt ?? 0, fpsWindowStart, resumeGraceAt)
       if (ref > 0 && now - ref >= stallTimeoutMs && status.state !== 'stalled') {
         publish({
           state: 'stalled',
@@ -237,13 +250,36 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
     publish({ trackingBox: nextBox })
   }
 
-  function handleBattery(percent: number | null): void {
-    if (consumers.size === 0 || percent === status.batteryPercent) return
-    publish({ batteryPercent: percent })
+  function handleBattery(sample: number | { level: number; charging: boolean } | CameraTelemetryInfo | null): void {
+    if (consumers.size === 0 || !sample) return
+    const now = Date.now()
+    if (typeof sample === 'number') {
+      publish({ batteryPercent: sample, batteryCharging: null, telemetryObservedAt: now })
+      return
+    }
+    if ('level' in sample) {
+      publish({
+        batteryPercent: sample.level,
+        batteryCharging: sample.charging === true,
+        telemetryObservedAt: now,
+      })
+      return
+    }
+    if (!sample.camera && !sample.remote && !sample.storage) return
+    publish({
+      batteryPercent: sample.camera ? sample.camera.level : status.batteryPercent,
+      batteryCharging: sample.camera ? sample.camera.charging === true : status.batteryCharging,
+      remoteBatteryPercent: sample.remote ? sample.remote.level : null,
+      remoteBatteryCharging: sample.remote ? sample.remote.charging === true : null,
+      storage: sample.storage ?? status.storage,
+      telemetryObservedAt: now,
+    })
   }
 
   function handleLost(reason: string): void {
     clearStallTimer()
+    pausedForReview = false
+    resumeGraceAt = 0
     const active = transport
     transport = null
     consumers.clear()
@@ -256,6 +292,11 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
       fps: 0,
       trackingBox: null,
       batteryPercent: null,
+      batteryCharging: null,
+      remoteBatteryPercent: null,
+      remoteBatteryCharging: null,
+      storage: null,
+      telemetryObservedAt: null,
       message: reason || 'Camera live connection lost',
       error: reason || 'Camera live connection lost',
     })
@@ -263,6 +304,8 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
 
   async function teardownTransport(nextState: LiveSessionState, message: string): Promise<LiveSessionStatus> {
     clearStallTimer()
+    pausedForReview = false
+    resumeGraceAt = 0
     const active = transport
     transport = null
     fpsWindowStart = 0
@@ -283,6 +326,11 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
       recordingSec: 0,
       trackingBox: null,
       batteryPercent: null,
+      batteryCharging: null,
+      remoteBatteryPercent: null,
+      remoteBatteryCharging: null,
+      storage: null,
+      telemetryObservedAt: null,
       message,
       error: null,
     })
@@ -629,6 +677,15 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
     })
   }
 
+  function setPausedForReview(paused: boolean): void {
+    pausedForReview = paused
+    if (!paused) {
+      const now = Date.now()
+      fpsWindowStart = now
+      resumeGraceAt = now
+    }
+  }
+
   return {
     getStatus: (): LiveSessionStatus => ({ ...status }),
     getConsumers: (): LiveConsumer[] => [...consumers],
@@ -636,6 +693,7 @@ export function createLiveSessionOwner(deps: LiveSessionOwnerDeps) {
     release,
     stopAll,
     sendCommand,
+    setPausedForReview,
     dispose: stopAll,
   }
 }
