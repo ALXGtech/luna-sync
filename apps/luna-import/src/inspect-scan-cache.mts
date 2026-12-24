@@ -24,6 +24,10 @@ export function scanCache(profile:string,root:string,refresh:boolean){
   }
   let bytes=0;
   const buffer=Buffer.allocUnsafe(256*1024);
+  function peek(path:string,signature:string):string|undefined{
+    const prior=old.get(path);
+    return prior?.stamp===signature?prior.sha256:undefined;
+  }
   function check(path:string,signature:string){
     const prior=old.get(path);
     if(!refresh&&prior?.stamp===signature)return {hash:prior.sha256,cached:true};
@@ -54,5 +58,5 @@ export function scanCache(profile:string,root:string,refresh:boolean){
     }
     return bytes;
   }
-  return {check,finish};
+  return {check,peek,finish};
 }

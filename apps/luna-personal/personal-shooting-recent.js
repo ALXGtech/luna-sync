@@ -164,6 +164,9 @@ export function openShootingRecentModal({ liveApi, onChanged, onMessage, onClose
       el.remove()
     }
     resetTransport()
+    view.style.aspectRatio = ''
+    view.classList.remove('photo-surface', 'video-surface')
+    dock.classList.remove('photo-mode')
     disposePlayer?.resetZoom?.()
     dock.hidden = true
     if (activeSource) {
@@ -227,7 +230,13 @@ export function openShootingRecentModal({ liveApi, onChanged, onMessage, onClose
     if (fsClipName) fsClipName.textContent = clip.name
     syncNavButtons()
     setStageStatus('Opening preview...')
-    dock.hidden = clip.kind !== 'video'
+    const isVideo = clip.kind === 'video'
+    view.classList.toggle('video-surface', isVideo)
+    view.classList.toggle('photo-surface', !isVideo)
+    view.style.aspectRatio = isVideo ? '16/9' : ''
+    dock.hidden = false
+    dock.classList.toggle('photo-mode', !isVideo)
+    dialog._syncZoomLabel?.()
     statusEl.textContent = clip.name
     try {
       const opened = await liveApi.openRecentClipPreview(clip)

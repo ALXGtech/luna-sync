@@ -274,7 +274,7 @@ async function runCameraClaim(profile:string,r:CameraRequest,controls?:Controls,
       return withTarget(join(root,name),async()=>{
         if(restore)await requireRemoved(profile,r,name,pin.size,String(job.priorSha256));
          else {
-           const scan=await inspectNew({state:'ready',names},r.media,profile,r.archive),row=scan.rows.find(j=>j.name===name);
+           const scan=await inspectNew({state:'ready',names},r.media,profile,r.archive,false,{focusNames:new Set([name])}),row=scan.rows.find(j=>j.name===name);
             if(r.resume||r.retryVerification ? row?.state!=='Target reserved'||row.paths.length!==0 : row?.state!=='New')throw Error('Target no longer available for this transfer');
          }
          const lib=openLibrary(profile,'archive',root,true);

@@ -6,7 +6,7 @@ Windows desktop app for the Insta360 Luna Ultra. Turn on the camera, open Luna S
 
 - System-wide camera status bar on every tab: live battery, internal storage (`free / total GB`), SD card state (`no SD` or capacity), and one-click Connect / Reconnect
 - One-click Wi-Fi connect and automatic sync of new clips to your PC or NAS, with unified `16:9` thumbnails, duration, and size across every list and dialog
-- Fast media player with keyboard hotkeys, 9 playback speeds in one click, instant streaming straight from the camera, plus video duration badges and hover scrubbing in Camera Gallery
+- Fast media player and photo viewer with keyboard hotkeys, 9 video speeds in one click, full-frame photo culling (double-click `200%` / wheel up to `600%`, 2-frame prefetch, EXIF on large photos), instant streaming straight from the camera, plus video duration badges and hover scrubbing in Camera Gallery
 - One-click webcam mode for Zoom, Telegram, Discord, Teams, Google Meet, or OBS with full camera-control parity (`Auto | PRO`, `Rec Format...`, Focus Peaking, `Color`, `Gimbal`, and LUTs)
 - Live shooting monitor with `Auto | PRO` exposure dock (1/3-stop ISO `100..6400`), real-time GPU Focus Peaking, built-in `Recent clips` player, one-click `Resume last position`, smooth mouse gimbal control, Auto-Track, zoom, and framing guides
 
@@ -16,7 +16,7 @@ Windows desktop app for the Insta360 Luna Ultra. Turn on the camera, open Luna S
 
 ## Quick start
 
-1. Download `LunaSync-v1.1.0-win64-portable.zip` from [Releases](../../releases) and extract the folder anywhere on your PC.
+1. Download `LunaSync-v1.1.1-win64-portable.zip` from [Releases](../../releases) and extract the folder anywhere on your PC.
 2. Open the folder and run `LunaSync.exe`.
 3. Pick your media folder in Settings (or keep the default `Videos\LunaSync`) and connect your camera Wi-Fi once.
 4. That's it, start using it.
@@ -29,8 +29,9 @@ Everything works as is on Windows 10 and Windows 11, with no installer and no ba
 
 - Stays pinned across all 6 tabs with live camera battery (including USB charging status), internal storage (`free / total GB` + fill bar), SD card state (`no SD` or capacity), and one-click Connect / Reconnect / Disconnect.
 - Connects to your Luna Ultra over Wi-Fi automatically when you open the app (or on one click from any tab).
-- Copies only new clips to your PC or NAS and skips files you already saved.
+- Copies only new clips to your PC or NAS using fast O(1) archive checks, skips files you already saved, and displays a clear summary in `PC/NAS Gallery` when no new files remain on the camera.
 - `Inspect New` includes Photos / Videos filter toggles so you can pull only videos or only photos in one click.
+- Safe camera deletion for verified clips and standalone `IMG_*.jpg` photos (with an explicit confirmation checkbox when deleting unsaved files, while keeping RAW `.dng`, `JPG + DNG` pairs, `LIV_*`, and active `Downloads` protected).
 - Remembers clips you reviewed and deleted from your PC so they don't download again on the next sync.
 - Restores accidentally deleted clips from your Windows Recycle Bin first (instant, zero Wi-Fi transfer) and re-downloads from the camera only if they are gone from the bin.
 - Picks up interrupted transfers right where they stopped if Wi-Fi drops mid-download.
@@ -42,11 +43,11 @@ Everything works as is on Windows 10 and Windows 11, with no installer and no ba
 
 ### Fast media player and Camera Gallery parity
 
-- Opens videos, large photos, and Live Photos (`LIV_*.jpg`) straight from the camera without waiting for a full copy.
+- Opens videos, large photos, and Live Photos (`LIV_*.jpg`) straight from the camera without waiting for a full copy, with a dedicated photo viewer mode (no forced `16:9` pillarbox bars on `4:3`/portrait photos, compact photo controls, double-click `Fit <-> 200%` at cursor, wheel zoom up to `600%`, and 2-frame background prefetch).
 - Shows video duration badges in both Timeline and List views inside Camera Gallery, and plays live hover scrubbing over camera videos without downloading `.lrv` files to disk.
 - Puts all 9 playback speeds (`0.25x` to `4x`) on one bar so you switch speed in a single click.
 - Auto-hides controls, edge arrows, and mouse cursor in fullscreen when your mouse is idle.
-- Shows camera shooting settings (exposure, shutter range, ISO, white balance, EV, color profile) cleanly in the right sidebar, with raw tags tucked away under Technical details.
+- Shows camera shooting settings (exposure, shutter range, ISO, white balance, EV, color profile) cleanly in the right sidebar - including EXIF metadata on `> 4 MB` camera photos - with raw tags tucked away under Technical details.
 
 ![Fast media player in action: 1-click speed strip, favorite and select toggles, zoom, and clip switching](docs/img/clip-player.webp)
 
@@ -104,7 +105,8 @@ Open the Webcam tab, click Install once, and pick `LunaSync Virtual Camera` dire
 | `F` | Toggle fullscreen |
 | `S` | Select / deselect clip |
 | `H` | Toggle favorite |
-| `Delete` | Delete current clip (with review) |
+| `Delete` | Delete current clip or standalone photo (with review) |
+| Double-click / wheel (photo) | Toggle `Fit <-> 200%` zoom at cursor / zoom up to `600%` |
 | `Esc` | Exit fullscreen or close player |
 
 ### Live monitor (Webcam & Shooting)
@@ -127,7 +129,7 @@ Open the Webcam tab, click Install once, and pick `LunaSync Virtual Camera` dire
 - Why webcam mode uses Wi-Fi (USB-C limit on `v1.2.7`): hardware probing confirmed that Luna Ultra `v1.2.7` exposes `VID:PID 2E1A:1009` over USB-C as USB Mass Storage only, with no UVC webcam or RNDIS/network live-video interface.
 - Antivirus and checksums: `LunaSync.exe`, `PersonalWifi.exe`, `LunaSyncVirtualCam.dll`, and `LunaSyncFrameFeeder.exe` are unsigned binaries built from the source in this repo, so Windows SmartScreen or some antivirus tools may warn on first run. You can check your download against `SHA256SUMS` from the release:
   ```powershell
-  Get-FileHash .\LunaSync-v1.1.0-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\LunaSync-v1.1.1-win64-portable.zip -Algorithm SHA256
   ```
 
 ## For developers

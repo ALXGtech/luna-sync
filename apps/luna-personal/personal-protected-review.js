@@ -12,11 +12,73 @@ function cameraPath(file){
 function bindC3Keys(dialog,safeBtn,confirmBtn){
   dialog.onkeydown=e=>{
     if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+      if(document.activeElement!==safeBtn&&document.activeElement!==confirmBtn)return;
       e.preventDefault();e.stopPropagation();
       if(e.key==='ArrowRight'&&confirmBtn&&!confirmBtn.disabled)confirmBtn.focus();
       else safeBtn.focus();
     }else if(e.key==='Enter'&&e.repeat)e.preventDefault();
   };
+}
+function unavailableStatusText(reason){
+  if(reason==='camera-busy')return 'Camera is busy with an active download or camera task. Pause downloads or wait for the current file to finish, then click Retry.';
+  if(reason==='camera-disconnected')return 'Camera is disconnected. Reconnect the camera, then click Retry.';
+  return 'Could not verify files on the camera right now. Check the connection and click Retry.';
+}
+function unavailableShortLabel(reason){
+  if(reason==='camera-busy')return 'camera busy';
+  if(reason==='camera-disconnected')return 'camera disconnected';
+  return 'camera unavailable';
+}
+function createUnsavedConfirmControl(onToggle){
+  const wrap=document.createElement('div');
+  wrap.className='unsaved-confirm';
+  wrap.hidden=true;
+  const label=document.createElement('label');
+  label.className='unsaved-confirm-label';
+  const check=document.createElement('input');
+  check.type='checkbox';
+  check.className='unsaved-confirm-check';
+  const text=document.createElement('span');
+  text.className='unsaved-confirm-text';
+  label.append(check,text);
+  wrap.append(label);
+  check.onchange=()=>{onToggle?.()};
+  return {
+    el:wrap,
+    check,
+    reset(){
+      check.checked=false;
+      check.disabled=false;
+      wrap.hidden=true;
+      text.textContent='';
+    },
+    configure({unsavedCount,verifiedCount}){
+      check.checked=false;
+      check.disabled=false;
+      if(unsavedCount<=0){
+        wrap.hidden=true;
+        text.textContent='';
+        return false;
+      }
+      text.textContent=verifiedCount>0
+        ?`Delete permanently including ${count(unsavedCount,'unsaved item')} with no PC/NAS copy (${verifiedCount} verified, cannot be recovered)`
+        :`Delete permanently without a PC/NAS copy (${count(unsavedCount,'unsaved item')}, cannot be recovered)`;
+      wrap.hidden=false;
+      return true;
+    },
+    setDisabled(v){check.disabled=Boolean(v)},
+    isConfirmed(){return wrap.hidden||check.checked},
+    requiresConfirm(){return !wrap.hidden},
+  };
+}
+function unsavedCounts(report){
+  const eligibleRows=(report.rows??[]).filter(r=>!r.reasons?.length);
+  const reqEligible=eligibleRows.filter(r=>r.requested&&!/\.lrv$/i.test(r.path));
+  const unsavedAny=eligibleRows.filter(r=>!archiveVerified(r)).length;
+  const unsavedReq=reqEligible.filter(r=>!archiveVerified(r)).length;
+  const unsavedCount=unsavedAny>0?(unsavedReq||unsavedAny):0;
+  const verifiedCount=reqEligible.filter(r=>archiveVerified(r)).length;
+  return {unsavedCount,verifiedCount,eligibleRows};
 }
 function appendDownloadLinks(container,downloads,onOpenDownload,onBeforeJump){
   if(!Array.isArray(downloads)||!downloads.length)return;
@@ -96,12 +158,19 @@ function fileMetaProps(file,fallbackName){
   const thumbnailUrl=file?.thumbnailUrl??null;
   return {name,kind:file?.kind,thumbnailUrl,duration,bytes};
 }
-function buildRowNoteNodes(row,openDownload,onJump,prefix=''){
+function buildRowNoteNodes(row,openDownload,onJump,prefix='',unavailableReason=null){
   const frag=document.createDocumentFragment();
   const suffix=!row.requested&&/\.lrv$/i.test(row.path)?' (paired LRV cascade on v1.2.7)':'';
+  if(unavailableReason){
+    frag.append(`${prefix}${suffix}${prefix?'; ':''}Archive copy: Not checked (${unavailableShortLabel(unavailableReason)})`);
+    appendDownloadLinks(frag,row.downloads,openDownload,onJump);
+    return frag;
+  }
   frag.append(`${prefix}${suffix}${prefix?'; ':''}Archive copy: ${archiveLabel(row)}`);
   appendDownloadLinks(frag,row.downloads,openDownload,onJump);
-  if(Array.isArray(row.reasons)&&row.reasons.length)frag.append(`; ${row.reasons.join('; ')}`);
+  const hasDownloads=Array.isArray(row.downloads)&&row.downloads.length>0;
+  const reasons=Array.isArray(row.reasons)?row.reasons.filter(reason=>!(hasDownloads&&typeof reason==='string'&&/^Needed by \d+ downloads:/.test(reason))):[];
+  if(reasons.length)frag.append(`; ${reasons.join('; ')}`);
   return frag;
 }
 function rowNeedsProbe(file,rowHandle){
@@ -122,8 +191,8 @@ function enrichDialogRows(root,items,signal){
     :undefined;
   bindMediaListEnrichment({root,items,signal,maxConcurrency:2,resolveCached,loadItem});
 }
-function formatRowSummary(rowHandle,row,labelPrefix,openDownload,onJump){
-  rowHandle.setNote(buildRowNoteNodes(row,openDownload,onJump,labelPrefix));
+function formatRowSummary(rowHandle,row,labelPrefix,openDownload,onJump,unavailableReason=null){
+  rowHandle.setNote(buildRowNoteNodes(row,openDownload,onJump,labelPrefix,unavailableReason));
 }
 
 function subscribeDeleteProgress(statusEl){
@@ -144,17 +213,24 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
     if(box?.open||signal.aborted||!viewer.open)return;
     const file=getFile(),path=cameraPath(file),fav=viewer.querySelector('.clip-actions .heart')?.getAttribute('aria-pressed')==='true';
     const review=box=document.createElement('dialog');review.setAttribute('aria-label','Delete from camera');
-    review.innerHTML='<h2>Delete from camera?</h2><p class="target"></p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no" autofocus>No</button><button type="button" class="yes danger-action" disabled>Delete from camera</button></div>';
+    review.innerHTML='<h2>Delete from camera?</h2><p class="target"></p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no" autofocus>No</button><button type="button" class="retry-review" hidden>Retry</button><button type="button" class="yes danger-action" disabled>Delete from camera</button></div>';
     review.querySelector('.target').textContent=path??file.name;
-    const status=review.querySelector('[role=status]'),no=review.querySelector('.no'),yes=review.querySelector('.yes'),list=review.querySelector('ul');
+    const status=review.querySelector('[role=status]'),no=review.querySelector('.no'),retryBtn=review.querySelector('.retry-review'),yes=review.querySelector('.yes'),list=review.querySelector('ul');
     bindC3Keys(review,no,yes);
-    let jumping=false,done=false,activeToken=null,unsubProgress=()=>{},enrichLife=new AbortController();
+    let jumping=false,done=false,activeToken=null,reviewSeq=0,unsubProgress=()=>{},enrichLife=new AbortController();
+    const clearToken=()=>{
+      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
+      activeToken=null;
+    };
+    const unsavedGate=createUnsavedConfirmControl(()=>{
+      yes.disabled=!activeToken||!unsavedGate.isConfirmed();
+    });
+    no.after(unsavedGate.el);
     const finish=()=>{
       if(done)return;done=true;
       enrichLife.abort();
       unsubProgress();
-      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
-      activeToken=null;
+      clearToken();
       review.remove();if(box===review)box=undefined;
       if(!jumping&&!signal.aborted&&viewer.open)focusView();
     };
@@ -165,11 +241,11 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
     unsubProgress=subscribeDeleteProgress(status);
     const request=window.personal?.cameraReview;
     if(!path||!request){status.textContent='Camera file could not be verified.';return}
-    status.textContent='Checking camera file and archive copy...';
     const current=()=>!signal.aborted&&review.open&&getFile()===file;
     const applyReport=(report,prefixMessage)=>{
       const row=report?.rows?.find(r=>r.path===path);
       if(!row||!['Found','Missing','Not checked'].includes(row.archive?.state))throw Error('Review unavailable');
+      const unavailableReason=typeof report.unavailableReason==='string'&&report.unavailableReason?report.unavailableReason:null;
       enrichLife.abort();enrichLife=new AbortController();
       list.replaceChildren();
       const enrichItems=[];
@@ -177,24 +253,31 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
         const item=document.createElement('li');
         const matchedFile=r.path===path?file:null;
         const rowHandle=createMediaListRow(fileMetaProps(matchedFile,rowNameFromPath(r.path)));
-        formatRowSummary(rowHandle,r,r.path,openDownload,()=>{jumping=true;review.close();viewer.close()});
+        formatRowSummary(rowHandle,r,r.path,openDownload,()=>{jumping=true;review.close();viewer.close()},unavailableReason);
         item.append(rowHandle.el);
         list.append(item);
         enrichItems.push({el:item,name:rowHandle.getState().name,file:matchedFile,row:rowHandle,needsProbe:()=>rowNeedsProbe(matchedFile,rowHandle)});
       }
       enrichDialogRows(list,enrichItems,enrichLife.signal);
-      if(canExecute(report)){
-        activeToken=report.token;yes.disabled=false;
-        const eligibleRows=report.rows.filter(r=>!r.reasons?.length);
+      if(unavailableReason){
+        clearToken();unsavedGate.reset();yes.disabled=true;
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        status.replaceChildren((prefixMessage?prefixMessage+' ':'')+unavailableStatusText(unavailableReason));
+        appendDownloadLinks(status,row.downloads,openDownload,()=>{jumping=true;review.close();viewer.close()});
+      }else if(canExecute(report)){
+        retryBtn.hidden=true;
+        activeToken=report.token;
+        const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
         const n=eligibleRows.length;
-        const unsaved=eligibleRows.some(r=>!archiveVerified(r));
         const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
-        yes.textContent=unsaved?'Delete unsaved clip from camera':'Delete from camera';
-        status.textContent=(prefixMessage?prefixMessage+' ':'')+(unsaved
+        const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
+        yes.disabled=needsConfirm;
+        yes.textContent=needsConfirm?'Delete unsaved clip from camera':'Delete from camera';
+        status.textContent=(prefixMessage?prefixMessage+' ':'')+(needsConfirm
           ?`Warning: not saved to PC/NAS (no verified archive copy). Permanently deletes ${n} camera file${n===1?'':'s'}${hasCascade?' including paired LRV on v1.2.7':''}.`
           :`Archive copy verified (${n} camera file${n===1?'':'s'} affected).`);
       }else{
-        activeToken=null;yes.disabled=true;
+        clearToken();unsavedGate.reset();yes.disabled=true;retryBtn.hidden=true;
         status.replaceChildren((prefixMessage?prefixMessage+' ':'')+
           `Archive copy: ${row.archive.state}. Camera deletion is unavailable until the file and any affected files are verified.`+
           (report.queueChecked===true?'':' Downloads could not be checked.'));
@@ -202,29 +285,51 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
       }
       no.focus();
     };
+    const runReview=async(prefixMessage)=>{
+      const seq=++reviewSeq;
+      const wasRetryFocused=document.activeElement===retryBtn;
+      clearToken();unsavedGate.reset();retryBtn.hidden=true;yes.disabled=true;
+      if(wasRetryFocused)no.focus();
+      status.textContent='Checking camera file and archive copy...';
+      try{
+        const report=await request({marks:[{path,favorite:fav}],selection:{mode:'selected',visible:[path],selected:[path],unchecked:[]}});
+        if(!current()||seq!==reviewSeq)return;
+        applyReport(report,prefixMessage);
+      }catch{
+        if(!current()||seq!==reviewSeq)return;
+        status.textContent='Camera file and archive copy could not be checked.';
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        no.focus();
+      }
+    };
+    retryBtn.onclick=()=>{void runReview()};
     yes.onclick=async()=>{
-      if(!activeToken||!window.personal?.cameraDeleteDecision)return;
-      const token=activeToken;activeToken=null;yes.disabled=no.disabled=true;
+      if(!activeToken||!unsavedGate.isConfirmed()||!window.personal?.cameraDeleteDecision)return;
+      ++reviewSeq;
+      const token=activeToken;activeToken=null;
+      const confirmUnsaved=unsavedGate.requiresConfirm()?true:undefined;
+      unsavedGate.setDisabled(true);retryBtn.hidden=true;yes.disabled=no.disabled=true;
       status.textContent='Verifying and deleting from camera...';
       try{
-        const res=await window.personal.cameraDeleteDecision(token,true);
+        const res=await window.personal.cameraDeleteDecision(token,true,confirmUnsaved?{confirmUnsaved:true}:undefined);
         if(!review.open)return;
         if(res?.state==='Review again'&&res.report){
           no.disabled=false;applyReport(res.report,'Selection or copy status changed. Review again.');return;
         }
+        unsavedGate.reset();retryBtn.hidden=true;
         renderOutcomeInDialog({dialog:review,status,list,no,yes,result:res,onRefresh,onClose:()=>{
           const removed=res?.rows?.some(r=>r.path===path&&r.status==='Absent after deletion');
           jumping=removed;review.close();finish();if(removed)viewer.close();
         }});
       }catch(e){
-        if(review.open){no.disabled=false;yes.disabled=true;status.textContent=cleanError(e);no.focus()}
+        if(review.open){
+          unsavedGate.reset();no.disabled=false;yes.disabled=true;
+          retryBtn.hidden=false;retryBtn.disabled=false;
+          status.textContent=cleanError(e);no.focus();
+        }
       }
     };
-    try{
-      const report=await request({marks:[{path,favorite:fav}],selection:{mode:'selected',visible:[path],selected:[path],unchecked:[]}});
-      if(!current())return;
-      applyReport(report);
-    }catch{if(current())status.textContent='Camera file and archive copy could not be checked.'}
+    void runReview();
   };
 }
 
@@ -248,8 +353,8 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     const photos=chosen.filter(r=>/\.jpe?g$/i.test(r.f.name)).length;
     const composition=`${count(photos,'photo')}, ${count(chosen.length-photos,'video')}`;
     const box=document.createElement('dialog');box.setAttribute('aria-label','Delete from camera');
-    box.innerHTML='<h2>Delete from camera?</h2><p class="scope"></p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no" autofocus>No</button><button type="button" class="yes danger-action" disabled></button></div>';
-    const no=box.querySelector('.no'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),list=box.querySelector('ul');
+    box.innerHTML='<h2>Delete from camera?</h2><p class="scope"></p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no" autofocus>No</button><button type="button" class="retry-review" hidden>Retry</button><button type="button" class="yes danger-action" disabled></button></div>';
+    const no=box.querySelector('.no'),retryBtn=box.querySelector('.retry-review'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),list=box.querySelector('ul');
     box.querySelector('.scope').textContent=`Selected visible camera items: ${composition}.`;
     yes.textContent=`Delete ${composition} from camera`;
     bindC3Keys(box,no,yes);
@@ -263,13 +368,21 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       if(path)placeholders.set(path,{item,rowHandle,favorite:favorite(row),file:row.f});
       initItems.push({el:item,name:row.f.name,file:row.f,row:rowHandle,needsProbe:()=>rowNeedsProbe(row.f,rowHandle)});
     }
-    let jumping=false,activeToken=null,unsubProgress=()=>{};
+    let jumping=false,activeToken=null,reviewSeq=0,unsubProgress=()=>{};
+    const clearToken=()=>{
+      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
+      activeToken=null;
+    };
+    const unsavedGate=createUnsavedConfirmControl(()=>{
+      yes.disabled=!activeToken||!unsavedGate.isConfirmed();
+    });
+    no.after(unsavedGate.el);
     no.onclick=()=>box.close();
     box.onclose=()=>{
       enrichLife.abort();
       unsubProgress();
-      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
-      activeToken=null;box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
+      clearToken();
+      box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
     };
     document.body.append(box);box.showModal();no.focus();
     enrichDialogRows(list,initItems,enrichLife.signal);
@@ -278,10 +391,10 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     const allPaths=rows.map(row=>({row,path:cameraPath(row.f),favorite:favorite(row)})).filter(x=>x.path);
     const chosenPaths=chosen.map(r=>cameraPath(r.f)).filter(Boolean);
     if(!request||!chosenPaths.length){status.textContent='Camera files could not be verified.';return}
-    status.textContent='Checking camera files and archive copies...';
     const current=()=>box.open&&box.isConnected&&trigger.isConnected;
     const applyReport=(report,prefixMessage)=>{
       if(!Array.isArray(report?.rows))throw Error('Review unavailable');
+      const unavailableReason=typeof report.unavailableReason==='string'&&report.unavailableReason?report.unavailableReason:null;
       enrichLife.abort();enrichLife=new AbortController();
       list.replaceChildren();
       const enrichItems=[];
@@ -289,63 +402,90 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         const item=document.createElement('li');
         const matchedFile=fileByPath.get(row.path)??null;
         const rowHandle=createMediaListRow(fileMetaProps(matchedFile,rowNameFromPath(row.path)));
-        formatRowSummary(rowHandle,row,row.path,openDownload,()=>{jumping=true;box.close()});
+        formatRowSummary(rowHandle,row,row.path,openDownload,()=>{jumping=true;box.close()},unavailableReason);
         item.append(rowHandle.el);
         list.append(item);
         enrichItems.push({el:item,name:rowHandle.getState().name,file:matchedFile,row:rowHandle,needsProbe:()=>rowNeedsProbe(matchedFile,rowHandle)});
       }
       enrichDialogRows(list,enrichItems,enrichLife.signal);
-      if(canExecute(report)){
-        activeToken=report.token;yes.disabled=false;
-        const eligibleRows=report.rows.filter(r=>!r.reasons?.length);
+      if(unavailableReason){
+        clearToken();unsavedGate.reset();yes.disabled=true;
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        status.textContent=(prefixMessage?prefixMessage+' ':'')+unavailableStatusText(unavailableReason);
+      }else if(canExecute(report)){
+        retryBtn.hidden=true;
+        activeToken=report.token;
+        const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
         const nReq=report.requestedEligible,nTot=report.eligible;
-        const unsavedAny=eligibleRows.filter(r=>!archiveVerified(r)).length;
-        const unsavedReq=eligibleRows.filter(r=>r.requested&&!/\.lrv$/i.test(r.path)&&!archiveVerified(r)).length;
-        if(unsavedAny>0){
-          const u=unsavedReq||unsavedAny;
+        const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
+        const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
+        yes.disabled=needsConfirm;
+        if(needsConfirm){
           yes.textContent=`Delete ${count(nReq,'item')} from camera`;
-          status.textContent=(prefixMessage?prefixMessage+' ':'')+`Warning: ${u} item${u===1?' is':'s are'} not saved to PC/NAS. Permanently deletes ${nReq} item${nReq===1?'':'s'} (${nTot} camera file${nTot===1?'':'s'} including paired LRV on v1.2.7).`;
+          status.textContent=(prefixMessage?prefixMessage+' ':'')+`Warning: ${unsavedCount} item${unsavedCount===1?' is':'s are'} not saved to PC/NAS. Permanently deletes ${nReq} item${nReq===1?'':'s'} (${nTot} camera file${nTot===1?'':'s'}${hasCascade?' including paired LRV on v1.2.7':''}).`;
         }else{
           yes.textContent=`Delete ${count(nReq,'verified item')} from camera`;
-          status.textContent=(prefixMessage?prefixMessage+' ':'')+`${nReq} verified item${nReq===1?'':'s'} ready (${nTot} camera file${nTot===1?'':'s'} including companions).`;
+          status.textContent=(prefixMessage?prefixMessage+' ':'')+`${nReq} verified item${nReq===1?'':'s'} ready (${nTot} camera file${nTot===1?'':'s'}${hasCascade?' including companions':''}).`;
         }
       }else{
-        activeToken=null;yes.disabled=true;
+        clearToken();unsavedGate.reset();yes.disabled=true;retryBtn.hidden=true;
         status.textContent=(prefixMessage?prefixMessage+' ':'')+
           'Camera deletion is unavailable until the selected files and any affected files are verified.'+
           (report.queueChecked===true?'':' Downloads could not be checked.');
       }
       no.focus();
     };
+    const runReview=async(prefixMessage)=>{
+      const seq=++reviewSeq;
+      const wasRetryFocused=document.activeElement===retryBtn;
+      clearToken();unsavedGate.reset();retryBtn.hidden=true;yes.disabled=true;
+      if(wasRetryFocused)no.focus();
+      status.textContent='Checking camera files and archive copies...';
+      try{
+        const report=await request({
+          marks:allPaths.map(({path,favorite})=>({path,favorite})),
+          selection:{mode:'selected',visible:allPaths.filter(({row})=>!row.el.hidden).map(({path})=>path),selected:chosenPaths,unchecked:[]}
+        });
+        if(!current()||seq!==reviewSeq)return;
+        applyReport(report,prefixMessage);
+      }catch{
+        if(!current()||seq!==reviewSeq)return;
+        status.textContent='Camera files and archive copies could not be checked.';
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        no.focus();
+      }
+    };
+    retryBtn.onclick=()=>{void runReview()};
     yes.onclick=async()=>{
-      if(!activeToken||!window.personal?.cameraDeleteDecision)return;
-      const token=activeToken;activeToken=null;yes.disabled=no.disabled=true;
+      if(!activeToken||!unsavedGate.isConfirmed()||!window.personal?.cameraDeleteDecision)return;
+      ++reviewSeq;
+      const token=activeToken;activeToken=null;
+      const confirmUnsaved=unsavedGate.requiresConfirm()?true:undefined;
+      unsavedGate.setDisabled(true);retryBtn.hidden=true;yes.disabled=no.disabled=true;
       status.textContent='Verifying and deleting from camera...';
       try{
-        const res=await window.personal.cameraDeleteDecision(token,true);
+        const res=await window.personal.cameraDeleteDecision(token,true,confirmUnsaved?{confirmUnsaved:true}:undefined);
         if(!box.open)return;
         if(res?.state==='Review again'&&res.report){
           no.disabled=false;applyReport(res.report,'Selection or copy status changed. Review again.');return;
         }
+        unsavedGate.reset();retryBtn.hidden=true;
         renderOutcomeInDialog({dialog:box,status,list,no,yes,result:res,onRefresh,onClose:()=>box.close()});
       }catch(e){
-        if(box.open){no.disabled=false;yes.disabled=true;status.textContent=cleanError(e);no.focus()}
+        if(box.open){
+          unsavedGate.reset();no.disabled=false;yes.disabled=true;
+          retryBtn.hidden=false;retryBtn.disabled=false;
+          status.textContent=cleanError(e);no.focus();
+        }
       }
     };
-    try{
-      const report=await request({
-        marks:allPaths.map(({path,favorite})=>({path,favorite})),
-        selection:{mode:'selected',visible:allPaths.filter(({row})=>!row.el.hidden).map(({path})=>path),selected:chosenPaths,unchecked:[]}
-      });
-      if(!current())return;
-      applyReport(report);
-    }catch{if(current())status.textContent='Camera files and archive copies could not be checked.'}
+    void runReview();
   };
   synced.onclick=async()=>{
     menu.hidePopover();
     const box=document.createElement('dialog');box.setAttribute('aria-label','Delete synced to PC files');
-    box.innerHTML='<h2>Delete synced to PC files</h2><p>No files can be deleted until their PC copies and all affected camera files are verified.</p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no">Cancel</button><button type="button" class="yes danger-action" disabled>Delete synced files</button></div>';
-    const list=box.querySelector('ul'),cancel=box.querySelector('.no'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),items=document.createDocumentFragment(),placeholders=new Map(),enrichItems=[];
+    box.innerHTML='<h2>Delete synced to PC files</h2><p>No files can be deleted until their PC copies and all affected camera files are verified.</p><p role="status"></p><ul class="dialog-list"></ul><div class="actions"><button type="button" class="no">Cancel</button><button type="button" class="retry-review" hidden>Retry</button><button type="button" class="yes danger-action" disabled>Delete synced files</button></div>';
+    const list=box.querySelector('ul'),cancel=box.querySelector('.no'),retryBtn=box.querySelector('.retry-review'),yes=box.querySelector('.yes'),status=box.querySelector('[role=status]'),items=document.createDocumentFragment(),placeholders=new Map(),enrichItems=[];
     const enrichLife=new AbortController();
     bindC3Keys(box,cancel,yes);
     for(const row of rows){
@@ -355,13 +495,17 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       if(path)placeholders.set(path,{item,rowHandle,favorite:protectedNow,file:row.f});
       enrichItems.push({el:item,name:row.f.name,file:row.f,row:rowHandle,needsProbe:()=>rowNeedsProbe(row.f,rowHandle)});
     }
-    let jumping=false,activeToken=null,unsubProgress=()=>{};
+    let jumping=false,activeToken=null,reviewSeq=0,extraItems=[],unsubProgress=()=>{};
+    const clearToken=()=>{
+      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
+      activeToken=null;
+    };
     list.append(items);cancel.onclick=()=>box.close();
     box.onclose=()=>{
       enrichLife.abort();
       unsubProgress();
-      if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
-      activeToken=null;box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
+      clearToken();
+      box.remove();if(!jumping&&trigger.isConnected)trigger.focus();
     };
     document.body.append(box);box.showModal();cancel.focus();
     enrichDialogRows(list,enrichItems,enrichLife.signal);
@@ -369,11 +513,11 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
     const request=window.personal?.cameraReview;
     const paths=rows.map(row=>({row,path:cameraPath(row.f),favorite:favorite(row)})).filter(item=>item.path);
     if(!request||!paths.length)return;
-    status.textContent='Checking copies and downloads...';
     const current=()=>box.open&&box.isConnected&&trigger.isConnected&&paths.every(mark=>
       cameraPath(mark.row.f)===mark.path&&favorite(mark.row)===mark.favorite);
     const applyReport=(report,prefixMessage)=>{
       if(!Array.isArray(report?.rows))throw Error('Review unavailable');
+      const unavailableReason=typeof report.unavailableReason==='string'&&report.unavailableReason?report.unavailableReason:null;
       const updates=report.rows.map(r=>{
         const placeholder=placeholders.get(r.path);
         const item=placeholder?.item??document.createElement('li');
@@ -383,32 +527,65 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         const label=placeholder?.favorite?`${r.path}: Favorite protected`:r.path;
         return {item,rowHandle,row:r,label,existing:!!placeholder};
       });
+      for(const el of extraItems)el.remove();
+      extraItems=[];
       const addedEnrichItems=[];
       for(const {item,rowHandle,row,label,existing} of updates){
-        formatRowSummary(rowHandle,row,label,openDownload,()=>{jumping=true;box.close()});
+        formatRowSummary(rowHandle,row,label,openDownload,()=>{jumping=true;box.close()},unavailableReason);
         if(!existing){
           const name=rowNameFromPath(row.path);
           item.append(rowHandle.el);list.append(item);
+          extraItems.push(item);
           addedEnrichItems.push({el:item,name,file:null,row:rowHandle,needsProbe:()=>false});
         }
       }
       if(addedEnrichItems.length)enrichDialogRows(list,addedEnrichItems,enrichLife.signal);
-      if(canExecute(report)){
+      if(unavailableReason){
+        clearToken();yes.disabled=true;
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        status.textContent=(prefixMessage?prefixMessage+' ':'')+unavailableStatusText(unavailableReason);
+      }else if(canExecute(report)){
+        retryBtn.hidden=true;
         activeToken=report.token;yes.disabled=false;
         const nReq=report.requestedEligible,nTot=report.eligible;
         yes.textContent=`Delete ${count(nReq,'synced item')} from camera`;
         status.textContent=(prefixMessage?prefixMessage+' ':'')+`${nReq} synced item${nReq===1?'':'s'} verified by length and SHA-256 (${nTot} camera file${nTot===1?'':'s'} affected).`;
       }else{
-        activeToken=null;yes.disabled=true;
+        clearToken();yes.disabled=true;retryBtn.hidden=true;
         status.textContent=(prefixMessage?prefixMessage+' ':'')+
           'Found means an archive copy is present. Its match to the camera file is not verified.'+
           (report.queueChecked===true?'':' Downloads could not be checked.');
       }
       cancel.focus();
     };
+    const runReview=async(prefixMessage)=>{
+      const seq=++reviewSeq;
+      const wasRetryFocused=document.activeElement===retryBtn;
+      clearToken();retryBtn.hidden=true;yes.disabled=true;
+      if(wasRetryFocused)cancel.focus();
+      status.textContent='Checking copies and downloads...';
+      try{
+        const report=await request({
+          marks:paths.map(({path,favorite})=>({path,favorite})),
+          selection:{mode:'synced',visible:paths.filter(({row})=>!row.el.hidden).map(({path})=>path),selected:[],unchecked:[]}
+        });
+        if(!current()||seq!==reviewSeq)return;
+        applyReport(report,prefixMessage);
+      }catch{
+        if(!current()||seq!==reviewSeq)return;
+        status.textContent='Archive copies and downloads could not be checked.';
+        for(const {rowHandle,favorite:fav} of placeholders.values()){
+          if(!fav)rowHandle.setNote('Archive copy not checked');
+        }
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        cancel.focus();
+      }
+    };
+    retryBtn.onclick=()=>{void runReview()};
     yes.onclick=async()=>{
       if(!activeToken||!window.personal?.cameraDeleteDecision)return;
-      const token=activeToken;activeToken=null;yes.disabled=cancel.disabled=true;
+      ++reviewSeq;
+      const token=activeToken;activeToken=null;retryBtn.hidden=true;yes.disabled=cancel.disabled=true;
       status.textContent='Verifying and deleting synced files from camera...';
       try{
         const res=await window.personal.cameraDeleteDecision(token,true);
@@ -416,32 +593,24 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         if(res?.state==='Review again'&&res.report){
           cancel.disabled=false;applyReport(res.report,'Selection or copy status changed. Review again.');return;
         }
+        retryBtn.hidden=true;
         renderOutcomeInDialog({dialog:box,status,list,no:cancel,yes,result:res,onRefresh,onClose:()=>box.close()});
       }catch(e){
-        if(box.open){cancel.disabled=false;yes.disabled=true;status.textContent=cleanError(e);cancel.focus()}
-      }
-    };
-    try{
-      const report=await request({
-        marks:paths.map(({path,favorite})=>({path,favorite})),
-        selection:{mode:'synced',visible:paths.filter(({row})=>!row.el.hidden).map(({path})=>path),selected:[],unchecked:[]}
-      });
-      if(!current())return;
-      applyReport(report);
-    }catch{
-      if(current()){
-        status.textContent='Archive copies and downloads could not be checked.';
-        for(const {rowHandle,favorite:fav} of placeholders.values()){
-          if(!fav)rowHandle.setNote('Archive copy not checked');
+        if(box.open){
+          cancel.disabled=false;yes.disabled=true;
+          retryBtn.hidden=false;retryBtn.disabled=false;
+          status.textContent=cleanError(e);cancel.focus();
         }
       }
-    }
+    };
+    void runReview();
   };
   action.onclick=()=>{
     menu.hidePopover();
+    const defaultSummary='Read only. Archive: Not checked. Other files the camera might remove: Unknown.';
     const box=document.createElement('dialog');box.setAttribute('aria-label','Protected camera review');
-    box.innerHTML='<h2>Protected camera review</h2><p class="scope"></p><p class="summary">Read only. Archive: Not checked. Other files the camera might remove: Unknown.</p><p role="status"></p><ul class="dialog-list protected-list"></ul><div class="actions"><button type="button" class="no">No</button><button type="button" class="yes danger-action" disabled></button></div>';
-    const list=box.querySelector('ul'),no=box.querySelector('.no'),yes=box.querySelector('.yes'),summaryEl=box.querySelector('.summary'),statusEl=box.querySelector('[role=status]'),entries=[];
+    box.innerHTML=`<h2>Protected camera review</h2><p class="scope"></p><p class="summary">${defaultSummary}</p><p role="status"></p><ul class="dialog-list protected-list"></ul><div class="actions"><button type="button" class="no">No</button><button type="button" class="retry-review" hidden>Retry</button><button type="button" class="yes danger-action" disabled></button></div>`;
+    const list=box.querySelector('ul'),no=box.querySelector('.no'),retryBtn=box.querySelector('.retry-review'),yes=box.querySelector('.yes'),summaryEl=box.querySelector('.summary'),statusEl=box.querySelector('[role=status]'),entries=[];
     bindC3Keys(box,no,yes);
     let jumping=false,activeToken=null,reviewSeq=0,unsubProgress=()=>{};
     const enrichLife=new AbortController(),enrichItems=[];
@@ -449,6 +618,10 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       if(activeToken&&window.personal?.cameraDeleteDecision)void window.personal.cameraDeleteDecision(activeToken,false).catch(()=>{});
       activeToken=null;
     };
+    const unsavedGate=createUnsavedConfirmControl(()=>{
+      yes.disabled=!activeToken||!unsavedGate.isConfirmed();
+    });
+    no.after(unsavedGate.el);
     function selectionSummary(){
       const selected=entries.filter(({check})=>check.checked&&!check.disabled);
       const photos=selected.filter(({row})=>/\.jpe?g$/i.test(row.f.name)).length;
@@ -459,14 +632,48 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       };
     }
     function update(){
-      clearToken();yes.disabled=true;
+      clearToken();unsavedGate.reset();retryBtn.hidden=true;yes.disabled=true;
       const {composition,statusText}=selectionSummary();
       box.querySelector('.scope').textContent=`Entire camera catalog: ${rows.length} items, ${rows.filter(r=>r.el.hidden).length} outside the current filter.`;
       statusEl.textContent=statusText;
       yes.textContent=`Delete ${composition} from camera`;
     }
+    function applyReviewReport(report,prefixMessage){
+      if(!Array.isArray(report?.rows))throw Error('Review unavailable');
+      const unavailableReason=typeof report.unavailableReason==='string'&&report.unavailableReason?report.unavailableReason:null;
+      const byPath=new Map(report.rows.map(r=>[r.path,r]));
+      for(const entry of entries){
+        const p=cameraPath(entry.row.f),r=p&&byPath.get(p);
+        if(!r||!['Found','Missing','Not checked'].includes(r.archive?.state)){
+          entry.rowHandle.setNote(entry.basePath);
+          continue;
+        }
+        entry.rowHandle.setNote(buildRowNoteNodes(r,openDownload,()=>{jumping=true;box.close()},entry.basePath,unavailableReason));
+      }
+      if(unavailableReason){
+        clearToken();unsavedGate.reset();yes.disabled=true;
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        summaryEl.textContent=(prefixMessage?prefixMessage+' ':'')+unavailableStatusText(unavailableReason);
+      }else if(canExecute(report)){
+        retryBtn.hidden=true;
+        activeToken=report.token;
+        const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
+        const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
+        const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
+        yes.disabled=needsConfirm;
+        summaryEl.textContent=(prefixMessage?prefixMessage+' ':'')+(needsConfirm
+          ?`Warning: includes items not saved to PC/NAS. ${report.requestedEligible} non-favorite item${report.requestedEligible===1?'':'s'} eligible (${report.eligible} camera file${report.eligible===1?'':'s'} affected${hasCascade?' including paired LRV on v1.2.7':''}). Favorites stay protected.`
+          :`${report.requestedEligible} verified item${report.requestedEligible===1?'':'s'} eligible (${report.eligible} camera file${report.eligible===1?'':'s'} affected${hasCascade?' including paired LRV on v1.2.7':''}).`);
+      }else{
+        clearToken();unsavedGate.reset();yes.disabled=true;retryBtn.hidden=true;
+        summaryEl.textContent=prefixMessage||defaultSummary;
+      }
+    }
     async function refreshReview(prefixMessage){
       const seq=++reviewSeq;
+      const wasRetryFocused=document.activeElement===retryBtn;
+      clearToken();unsavedGate.reset();retryBtn.hidden=true;yes.disabled=true;
+      if(wasRetryFocused)no.focus();
       const request=window.personal?.cameraReview;
       const allPaths=rows.map(row=>({row,path:cameraPath(row.f),favorite:favorite(row)})).filter(x=>x.path);
       if(!request||!allPaths.length)return;
@@ -476,31 +683,19 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
           marks:allPaths.map(({path,favorite})=>({path,favorite})),
           selection:{mode:'except-favorites',visible:allPaths.filter(({row})=>!row.el.hidden).map(({path})=>path),selected:[],unchecked}
         });
-        if(!box.open||seq!==reviewSeq||!Array.isArray(report?.rows))return;
-        const byPath=new Map(report.rows.map(r=>[r.path,r]));
-        for(const entry of entries){
-          const p=cameraPath(entry.row.f),r=p&&byPath.get(p);
-          if(!r||!['Found','Missing','Not checked'].includes(r.archive?.state)){
-            entry.rowHandle.setNote(entry.basePath);
-            continue;
-          }
-          entry.rowHandle.setNote(buildRowNoteNodes(r,openDownload,()=>{jumping=true;box.close()},entry.basePath));
-        }
-        if(canExecute(report)){
-          activeToken=report.token;yes.disabled=false;
-          const unsaved=report.rows.some(r=>!r.reasons?.length&&!archiveVerified(r));
-          summaryEl.textContent=(prefixMessage?prefixMessage+' ':'')+(unsaved
-            ?`Warning: includes items not saved to PC/NAS. ${report.requestedEligible} non-favorite item${report.requestedEligible===1?'':'s'} eligible (${report.eligible} camera file${report.eligible===1?'':'s'} affected including paired LRV on v1.2.7). Favorites stay protected.`
-            :`${report.requestedEligible} verified item${report.requestedEligible===1?'':'s'} eligible (${report.eligible} camera file${report.eligible===1?'':'s'} affected including paired LRV on v1.2.7).`);
-        }else{
-          activeToken=null;yes.disabled=true;
-          if(prefixMessage)summaryEl.textContent=prefixMessage;
-        }
-      }catch{/* Keep read-only fallback when review is unavailable. */}
-      finally{
+        if(!box.open||seq!==reviewSeq)return;
+        applyReviewReport(report,prefixMessage);
+      }catch{
+        if(!box.open||seq!==reviewSeq)return;
+        clearToken();unsavedGate.reset();yes.disabled=true;
+        retryBtn.hidden=false;retryBtn.disabled=false;
+        summaryEl.textContent='Camera files and archive copies could not be checked. Check the connection and click Retry.';
+        if(wasRetryFocused)no.focus();
+      }finally{
         if(box.open&&seq===reviewSeq&&!no.disabled)statusEl.textContent=selectionSummary().statusText;
       }
     }
+    retryBtn.onclick=()=>{void refreshReview()};
     for(const row of rows.filter(r=>!favorite(r))){
       const item=document.createElement('li'),check=document.createElement('input'),watch=document.createElement('button');
       const basePath=row.f.href||row.f.sourceUrl||'Camera path unknown';
@@ -528,23 +723,35 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
       };
     }
     yes.onclick=async()=>{
-      if(!activeToken||!window.personal?.cameraDeleteDecision)return;
-      const token=activeToken;activeToken=null;yes.disabled=no.disabled=true;
+      if(!activeToken||!unsavedGate.isConfirmed()||!window.personal?.cameraDeleteDecision)return;
+      ++reviewSeq;
+      const token=activeToken;activeToken=null;
+      const confirmUnsaved=unsavedGate.requiresConfirm()?true:undefined;
+      unsavedGate.setDisabled(true);retryBtn.hidden=true;yes.disabled=no.disabled=true;
+      for(const entry of entries)entry.check.disabled=true;
       statusEl.textContent='Verifying and deleting from camera...';
       try{
-        const res=await window.personal.cameraDeleteDecision(token,true);
+        const res=await window.personal.cameraDeleteDecision(token,true,confirmUnsaved?{confirmUnsaved:true}:undefined);
         if(!box.open)return;
         if(res?.state==='Review again'&&res.report){
           no.disabled=false;
-          if(canExecute(res.report)){activeToken=res.report.token;yes.disabled=false}
-          summaryEl.textContent='Selection or copy status changed. Review again.';
-          statusEl.textContent='Review updated. Confirm again if you still want to delete.';
+          for(const entry of entries)entry.check.disabled=favorite(entry.row);
+          statusEl.textContent=selectionSummary().statusText;
+          applyReviewReport(res.report,'Selection or copy status changed. Review again.');
           no.focus();
           return;
         }
+        unsavedGate.reset();retryBtn.hidden=true;
         renderOutcomeInDialog({dialog:box,status:statusEl,list,no,yes,result:res,onRefresh,onClose:()=>box.close()});
       }catch(e){
-        if(box.open){no.disabled=false;yes.disabled=true;statusEl.textContent=cleanError(e);no.focus()}
+        if(box.open){
+          unsavedGate.reset();no.disabled=false;yes.disabled=true;
+          for(const entry of entries)entry.check.disabled=favorite(entry.row);
+          retryBtn.hidden=false;retryBtn.disabled=false;
+          summaryEl.textContent=cleanError(e);
+          statusEl.textContent=selectionSummary().statusText;
+          no.focus();
+        }
       }
     };
     no.onclick=()=>box.close();

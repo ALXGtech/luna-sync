@@ -7,6 +7,7 @@ import {formatSize,validBytes} from './personal-gallery-size.js';
 import {showCaptureMetadata} from './personal-metadata.js';
 import {mountPartialReview} from './personal-partial-review.js';
 import {reviewCandidates} from './personal-import-review.js';
+import {formatImportSummary} from './personal-import-status.mjs';
 import {chooseSaveOriginals} from './personal-save-review.js';
 import {createMediaListRow,bindMediaListEnrichment} from './personal-media-row.js';
 import {mountWifiPanel} from './personal-wifi-panel.js';
@@ -17,6 +18,9 @@ import {bindHeart} from './personal-viewer-marks.js';
 import {mountWebcamTab} from './personal-webcam-panel.js';
 import {mountShootingTab} from './personal-shooting-panel.js';
 import {bindDownloadsBand} from './personal-downloads-band.js';
+import {createPhotoPrefetchCache} from './personal-photo-prefetch.mjs';
+const releaseStreamEntry=entry=>{if(entry?.streamed&&entry.source)void Promise.resolve(window.personal?.releasePreview?.(entry.source)).catch(()=>{})};
+const photoPrefetch=createPhotoPrefetchCache({maxEntries:2,releaseEntry:releaseStreamEntry});
 let lastSample,telemetryExpiry,activeTab='camera',liveStatus=null,hadConnectionDrop=false,stripTabHooks=null;
 const $ = s => document.querySelector(s), article = $('article'), dlg = $('dialog');
 const stripTpl=document.createElement('template');stripTpl.innerHTML=T.cameraStrip;
@@ -53,6 +57,7 @@ function buildLiveTelemetrySample(st){
   return {camera,remote,storage,observedAt:st.telemetryObservedAt};
 }
 function clearFileSessionForLive(){
+  photoPrefetch.clear();
   activeSaveReview?.abort();
   recovery?.stop();recovery=undefined;
   releaseLoss?.();releaseLoss=undefined;
@@ -192,6 +197,7 @@ function currentCatalog(id){
   read.result=window.personal.galleryCurrent(id).finally(()=>{if(currentRead===read)currentRead=undefined});return read.result;
 }
 function releaseGalleryLease(){
+  photoPrefetch.clear();
   activeSaveReview?.abort();
   recovery?.stop();recovery=undefined;releaseLoss?.();releaseLoss=undefined;
   const id=galleryLease??startupRead?.id;galleryLease=undefined;startupRead=undefined;currentRead=undefined;
@@ -206,6 +212,7 @@ function cancelConnection(){
   repaintGlobalStrip();
 }
 function leaveGallery(){
+  photoPrefetch.clear();
   leaveActiveTab?.();leaveActiveTab=null;
   activeSaveReview?.abort();
   cameraView=undefined;
@@ -222,7 +229,7 @@ window.addEventListener('pagehide',()=>{
 });
 let pageToken = 0, previewToken = 0, origin, objectUrl;
 let cameraAvailable=false;
-$('header small').textContent='Luna Sync v1.1.0 · by ALXGtech';
+$('header small').textContent='Luna Sync v1.1.1 · by ALXGtech';
 function button(text, action, parent) {
   const b = document.createElement('button'); b.textContent = text; b.onclick = action; parent.append(b); return b;
 }
@@ -248,9 +255,11 @@ camera.classList.add('camera-nav');
 const folder = navButton('PC/NAS Gallery', 'folder', () => gallery(true), $('nav'));
 import {activeBatchProgress,details,eligible,failure,formatByteSpan,progressJob,spaceMessage,staleMs} from './personal-queue-view.mjs';
 const jobs=new Map(),selectedJobs=new Set(),jobRevision=new Map(),expiry=new Map();
-const activeBatchIds=new Set(),retryFailures=new Map(),removingIds=new Set(),pendingResumes=new Map();
+const activeBatchIds=new Set(),activeBatchTail=new Set(),retryFailures=new Map(),removingIds=new Set(),pendingResumes=new Map();
 const spaceReports=new WeakMap(),checkingSpace=new WeakSet();
 let showingJobs=false,editPending=false,workerPending=false,savePending=0,footerId,queueRevision=0,historyRequest=0;
+const activeTransferStates=new Set(['Transferring','Verifying','Claimed','Restoring','Pausing']);
+const isTransferActive=()=>workerPending||savePending>0||[...jobs.values()].some(j=>activeTransferStates.has(j.state));
 let focusJobId=null;
 function focusJobRow(){
   if(focusJobId==null||!showingJobs)return;
@@ -482,32 +491,82 @@ function targets(action,scope){
   return eligible(jobs,action,scope);
 }
 function unqueueResume(id){pendingResumes.delete(id);paintJobs()}
+async function runBatch(ids){
+  if(!ids.length)return;
+  photoPrefetch.clear();
+  const token=pageToken;
+  workerPending=true;
+  activeBatchTail.clear();
+  for(const id of ids){
+    activeBatchTail.add(id);
+    retryFailures.delete(id);
+    pendingResumes.delete(id);
+  }
+  paintJobs();message.textContent='';
+  try{
+    await window.personal.queueRunBatch(ids);
+  }catch(e){
+    if(token===pageToken)message.textContent=failure(String(e?.message??e).replace(/^Error invoking remote method '[^']+': Error: /,''));
+  }
+  activeBatchTail.clear();
+  try{await loadJobs()}catch(e){if(token===pageToken)message.textContent=String(e?.message??e)}
+  finally{workerPending=false;paintJobs();drainPendingResumes();if(!workerPending&&!savePending)stripTabHooks?.onTransferIdle?.()}
+}
 function drainPendingResumes(){
   if(workerPending||savePending||!pendingResumes.size)return;
-  for(const [id,action] of [...pendingResumes.entries()]){
+  const entries=[...pendingResumes.entries()];
+  const batchable=entries.filter(([id,action])=>(action==='run'||action==='resume-transfer')&&eligible(jobs,action,[id]).length);
+  if(batchable.length>=2&&typeof window.personal?.queueRunBatch==='function'){
+    const ids=batchable.map(([id])=>id);
+    for(const id of ids)pendingResumes.delete(id);
+    void runBatch(ids);
+    return;
+  }
+  for(const [id,action] of entries){
     pendingResumes.delete(id);
     if(eligible(jobs,action,[id]).length){void run(action,[id]);return}
   }
   paintJobs();
 }
 async function resumeAllPaused(ids){
-  const queuedIds=ids.filter(id=>jobs.get(id)?.state==='Paused');
-  const transferIds=ids.filter(id=>jobs.get(id)?.state==='Transfer paused');
-  if(queuedIds.length)await run('resume',queuedIds);
-  for(const id of ids){
+  const pausedIds=ids.filter(id=>jobs.get(id)?.state==='Paused');
+  if(pausedIds.length)await run('resume',pausedIds);
+  const runnable=ids.filter(id=>{
     const state=jobs.get(id)?.state;
-    if(state==='Queued')pendingResumes.set(id,'run');
-    else if(state==='Transfer paused'&&transferIds.includes(id))pendingResumes.set(id,'resume-transfer');
+    return (state==='Queued'&&eligible(jobs,'run',[id]).length)||
+      (state==='Transfer paused'&&eligible(jobs,'resume-transfer',[id]).length);
+  });
+  if(!runnable.length){paintJobs();return}
+  if(!workerPending&&!savePending){
+    if(runnable.length>1&&typeof window.personal?.queueRunBatch==='function'){void runBatch(runnable);return}
+    if(runnable.length===1){
+      const id=runnable[0];
+      void run(jobs.get(id)?.state==='Transfer paused'?'resume-transfer':'run',[id]);
+      return;
+    }
+  }
+  for(const id of runnable){
+    pendingResumes.set(id,jobs.get(id)?.state==='Transfer paused'?'resume-transfer':'run');
   }
   paintJobs();
   drainPendingResumes();
+}
+async function pauseAllQueued(ids){
+  const wasActive=workerPending||savePending>0;
+  pendingResumes.clear();
+  activeBatchTail.clear();
+  paintJobs();
+  if(wasActive&&typeof window.personal?.queueStopAfterCurrent==='function'){
+    await window.personal.queueStopAfterCurrent().catch(()=>{});
+  }
+  if(ids.length)await run('pause',ids,wasActive);
 }
 function toggle(id){
   if(id!==undefined){if(!selectedJobs.delete(id))selectedJobs.add(id)}
   else if(selectedJobs.size===jobs.size)selectedJobs.clear();else for(const key of jobs.keys())selectedJobs.add(key);
   paintJobs();
 }
-async function run(action,scope){
+async function run(action,scope,wasActive=false){
   const ids=targets(action,scope);if(!ids.length)return;
   if(action==='recheck-space'){
     const row=jobs.get(ids[0]),page=pageToken;
@@ -525,23 +584,48 @@ async function run(action,scope){
     paintJobs();
     return;
   }
-  const token=pageToken,worker=startsWorker(action);if(worker)workerPending=true;else editPending=true;
+  const token=pageToken,worker=startsWorker(action);if(worker){workerPending=true;photoPrefetch.clear()}else editPending=true;
   if(action==='retry')retryFailures.delete(ids[0]);
-  pendingResumes.delete(ids[0]);
+  for(const id of ids)pendingResumes.delete(id);
   paintJobs();message.textContent='';
   try{
     if(action==='start-over'){
       const review=await window.personal.restartReview(ids[0]);
       const confirm=token===pageToken&&await confirmRestart(review);
       await window.personal.restartDecision(review.token,confirm&&token===pageToken);
+    }else if(action==='pause'){
+      const activeAtStart=wasActive||workerPending||savePending>0;
+      const ownWorkerStates=new Set(['Claimed','Transferring','Verifying','Verified','Restoring','Pausing','Transfer paused']);
+      let currentIds=ids;
+      for(let attempt=0;attempt<=2;attempt++){
+        try{
+          await window.personal.queueAction('pause',currentIds);
+          break;
+        }catch(e){
+          const msg=String(e?.message??e);
+          if(attempt<2&&/Queue selection changed|no longer eligible/i.test(msg)&&(activeAtStart||workerPending||savePending>0)){
+            const {jobs:freshRows}=await window.personal.jobs();
+            const freshMap=new Map(freshRows.map(r=>[r.id,r]));
+            const moved=currentIds.filter(id=>!eligible(freshMap,'pause',[id]).length);
+            const ownWorkerClaimed=moved.length>0&&moved.every(id=>ownWorkerStates.has(freshMap.get(id)?.state));
+            if(ownWorkerClaimed){
+              const remaining=currentIds.filter(id=>eligible(freshMap,'pause',[id]).length);
+              if(!remaining.length)break;
+              currentIds=remaining;
+              continue;
+            }
+          }
+          throw e;
+        }
+      }
     }else await window.personal.queueAction(action,ids);
   }catch(e){
-    const friendly=failure(e.message.replace(/^Error invoking remote method '[^']+': Error: /,''));
+    const friendly=failure(String(e?.message??e).replace(/^Error invoking remote method '[^']+': Error: /,''));
     if(action==='retry')retryFailures.set(ids[0],friendly);
     if(token===pageToken)message.textContent=friendly;
   }
-  try{await loadJobs()}catch(e){for(const id of ids)if(jobs.has(id))jobs.get(id).actions=[];if(token===pageToken)message.textContent=e.message}
-  finally{if(worker)workerPending=false;else editPending=false;paintJobs();drainPendingResumes()}
+  try{await loadJobs()}catch(e){for(const id of ids)if(jobs.has(id))jobs.get(id).actions=[];if(token===pageToken)message.textContent=String(e?.message??e)}
+  finally{if(worker)workerPending=false;else editPending=false;paintJobs();drainPendingResumes();if(!workerPending&&!savePending)stripTabHooks?.onTransferIdle?.()}
 }
 function confirmRestart({name,bytes}){
   const d=document.createElement('dialog');d.setAttribute('aria-label','Start over?');
@@ -652,14 +736,23 @@ function paintJobs(){
     const j=jobs.get(id);
     if(!j||['Verified','Transferring','Verifying','Claimed'].includes(j.state))retryFailures.delete(id);
   }
-  for(const id of [...pendingResumes.keys()]){
+  for(const [id,act] of [...pendingResumes.entries()]){
     const j=jobs.get(id);
-    if(!j||['Verified','Transferring','Verifying','Claimed'].includes(j.state))pendingResumes.delete(id);
+    if(!j||['Verified','Transferring','Verifying','Claimed','Restoring','Pausing','Paused'].includes(j.state)||
+      (act==='run'&&j.state!=='Queued')||
+      (act==='resume-transfer'&&j.state!=='Transfer paused')||
+      (act==='retry'&&!['Blocked','Indeterminate'].includes(j.state)))pendingResumes.delete(id);
+  }
+  for(const id of [...activeBatchTail]){
+    const j=jobs.get(id);
+    if(!j||!['Queued','Transfer paused'].includes(j.state))activeBatchTail.delete(id);
   }
   const cameraByName=cameraAvailable?new Map([...cameraFiles.values()].map(f=>[f.name,f])):null;
   const ctx={cameraAvailable,cameraNames:cameraByName?new Set(cameraByName.keys()):null};
-  const batchProgress=activeBatchProgress(jobs,activeBatchIds,pendingResumes);
+  const queuedFollowups=new Set([...pendingResumes.keys(),...activeBatchTail]);
+  const batchProgress=activeBatchProgress(jobs,activeBatchIds,queuedFollowups);
   const activeStates=new Set(['Transferring','Verifying','Claimed','Restoring','Pausing']);
+  const activeTransfer=workerPending||savePending>0||[...jobs.values()].some(j=>activeStates.has(j.state));
   let current=jobs.get(footerId);
   if(!current||!activeStates.has(current.state)){
     const running=[...jobs.values()].find(j=>activeStates.has(j.state));
@@ -670,9 +763,9 @@ function paintJobs(){
   queueLink.textContent='Downloads  >  '+(current?`${batchPrefix}#${current.id} ${details({...current,root:null,role:null,reason:null})}`:'Queue empty');
   queueLink.onclick=()=>{downloads.click();$('#job-filter')?.focus()};
   if(showingJobs)drawJobs(article,jobs,{repaint:paintJobs,details:j=>{
-    const rowCtx={...ctx,retryFailedReason:retryFailures.get(j.id),removing:removingIds.has(j.id),queuedResume:pendingResumes.has(j.id)};
+    const rowCtx={...ctx,activeTransfer,retryFailedReason:retryFailures.get(j.id),removing:removingIds.has(j.id),queuedResume:pendingResumes.has(j.id)};
     return spaceReports.has(j)?`${details({...j,reason:null},performance.now(),rowCtx)} | ${spaceReports.get(j)}`:details(j,performance.now(),rowCtx);
-  },selected:selectedJobs,toggle,targets,run,cancel,cancelReady:!editPending&&!!window.personal?.cancelReview,clearFinished:!editPending&&window.personal?.queueClearFinished?clearFinished:null,cameraAvailable,cameraByName,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused,canStartQueued:!workerPending&&!savePending});
+  },selected:selectedJobs,toggle,targets,run,cancel,cancelReady:!editPending&&!!window.personal?.cancelReview,clearFinished:!editPending&&window.personal?.queueClearFinished?clearFinished:null,cameraAvailable,cameraByName,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused,canStartQueued:!workerPending&&!savePending,pauseAllQueued,hasBatchTail:activeBatchTail.size>0});
 }
 async function loadJobs(){
   const request=++historyRequest,revision=queueRevision,{jobs:rows}=await window.personal.jobs();
@@ -704,21 +797,31 @@ async function saveOriginal(ids,notice,selectionCurrent=()=>true,selectionSignal
   const signal=reviewLife&&AbortSignal.any([reviewLife.signal,selectionSignal]);
   const current=()=>page===pageToken&&!signal?.aborted&&selectionCurrent();
   let token,started=false;
-  const saving=()=>{started=true;++savePending;paintJobs();report(batch?'Saving originals...':'Saving original...')};
+  const saving=()=>{started=true;++savePending;photoPrefetch.clear();paintJobs();report(batch?'Saving originals...':'Saving original...')};
   try{
     // Only the legacy unbound source needs a socket handoff.
-    if(batch)report('Checking selected originals...');else saving();
+    if(batch)report(`Checking ${ids.length} selected files...`);else saving();
     await handoffToImporter();
     if(batch&&!current())throw Error('Selection changed. Review again.');
     let result;
     if(batch){
-      const review=await window.personal.saveReview(ids);token=review.token;
+      const onAbort=()=>void window.personal?.cancelSaveReview?.().catch(()=>{});
+      signal?.addEventListener('abort',onAbort,{once:true});
+      let review;
+      try{
+        review=await window.personal.saveReview(ids);
+      }finally{
+        signal?.removeEventListener('abort',onAbort);
+      }
+      token=review.token;
       if(!current())throw Error('Selection changed. Review again.');
       report('');
       const chosen=await chooseSaveOriginals(review,signal,{resolveFile:cameraFileForName});
       if(!current())throw Error('Selection changed. Review again.');
       if(!chosen)return;
-      const consent=token;token=null;saving();
+      const consent=token;token=null;
+      if(activeSaveReview===reviewLife)activeSaveReview=undefined;
+      saving();
       result=await window.personal.saveDecision(consent,chosen);
     }else result=await window.personal.save(Array.isArray(ids)?ids[0]:ids);
     applySavedFavoriteProofs(result);
@@ -734,11 +837,15 @@ async function saveOriginal(ids,notice,selectionCurrent=()=>true,selectionSignal
       }
     }
     report(batchReport(result));
-  }catch(error){report('Save failed: '+failure(error.message.replace(/^Error invoking remote method '[^']+': Error: /,'')))}
+  }catch(error){
+    if(batch&&!started&&reviewLife?.signal.aborted){if(page===pageToken&&activeSaveReview===reviewLife)report('')}
+    else if(batch&&!started&&selectionSignal?.aborted)report('Selection changed. Review again.');
+    else report('Save failed: '+failure(error.message.replace(/^Error invoking remote method '[^']+': Error: /,'')));
+  }
   finally{
     if(token)await window.personal.saveDecision(token,null).catch(()=>{}); // Never turn dismissal into confirmation.
     if(reviewLife&&activeSaveReview===reviewLife)activeSaveReview=undefined;
-    if(started){--savePending;try{await loadJobs()}catch(e){report(e.message)}paintJobs();drainPendingResumes()}
+    if(started){--savePending;try{await loadJobs()}catch(e){report(e.message)}paintJobs();drainPendingResumes();if(!workerPending&&!savePending)stripTabHooks?.onTransferIdle?.()}
   }
 }
 window.personal?.onProgress(j=>{
@@ -810,6 +917,7 @@ function applySavedFavoriteProofs(result){
   }
 }
 async function submitOrder(kind,snapshot,names){
+  photoPrefetch.clear();
   ++savePending;paintJobs();
   try{
     await handoffToImporter();
@@ -819,16 +927,16 @@ async function submitOrder(kind,snapshot,names){
   }finally{
     --savePending;
     try{await loadJobs()}catch{}
-    paintJobs();drainPendingResumes();
+    paintJobs();drainPendingResumes();if(!workerPending&&!savePending)stripTabHooks?.onTransferIdle?.();
   }
 }
-async function bindImportActions(path,token,valid){
+async function bindImportActions(path,token,valid,statusEl){
   const download=article.querySelector('[data-import-action="download"]');
   const inspect=article.querySelector('[data-import-action="inspect"]');
   const restore=article.querySelector('[data-import-action="restore"]');
   const snapshot=await window.personal.inspect();if(!valid())return;
   if(snapshot.root!==path)throw Error('PC/NAS folder changed');
-  const {newNames,restoreNames,recycleBinNames=[]}=snapshot;
+  const {newNames,restoreNames,recycleBinNames=[],summary}=snapshot;
   const recycleSet=new Set(Array.isArray(recycleBinNames)?recycleBinNames:[]);
   download.lastChild.textContent=`Download new (${newNames.length})`;
   restore.textContent=`Restore deleted (${restoreNames.length})`;
@@ -836,7 +944,16 @@ async function bindImportActions(path,token,valid){
   restore.title=recycleSet.size
     ?`${recycleSet.size} of ${restoreNames.length} found in Windows Recycle Bin (instant); others re-download from camera.`
     :'Review removed clips to re-download from camera.';
-  download.disabled=inspect.disabled=!newNames.length;restore.disabled=!restoreNames.length;
+  download.disabled=!newNames.length;
+  inspect.hidden=!newNames.length;
+  inspect.disabled=!newNames.length;
+  restore.disabled=!restoreNames.length;
+  if(statusEl){
+    const info=formatImportSummary({newNames,restoreNames,summary,cameraTotalFallback:cameraFiles.size});
+    statusEl.dataset.tone=info.tone;
+    statusEl.textContent=info.text;
+    statusEl.hidden=false;
+  }
   const submit=async(kind,names)=>{
     if(!valid())return;
     download.disabled=inspect.disabled=restore.disabled=true;
@@ -896,15 +1013,73 @@ async function gallery(local,explicit=false) {
     const head=installGallery(article,true);
     const path=$('#path');path.textContent='Reading folder...';
     const panel=$('.panel'),choices=panel.querySelectorAll('[data-import-action]'),meta=panel.querySelector('.folder-meta')??panel.querySelector('b');
+    const download=panel.querySelector('[data-import-action="download"]');
+    const inspect=panel.querySelector('[data-import-action="inspect"]');
+    const restore=panel.querySelector('[data-import-action="restore"]');
+    const statusEl=panel.querySelector('.folder-import-status');
     if(meta.classList?.contains('folder-meta'))meta.append(path);else{meta.textContent='PC/NAS media folder';meta.after(path)}
     head.querySelector('h1').after(panel);
-    let root,inspection;
+    let root,inspectionState='idle',inspectionReq=0,lastInspectError='';
+    const resetOffline=()=>{
+      ++inspectionReq;
+      inspectionState='idle';
+      if(statusEl){statusEl.hidden=true;statusEl.replaceChildren();delete statusEl.dataset.tone}
+      inspect.hidden=false;
+      for(const b of choices)b.disabled=true;
+      download.lastChild.textContent='Download new files';
+      restore.textContent='Restore deleted';
+      restore.setAttribute('aria-label','Restore deleted before');
+      restore.title='Restore removed clips from Windows Recycle Bin (instant) or re-download from camera.';
+      download.onclick=inspect.onclick=restore.onclick=null;
+      if(lastInspectError&&message.textContent===lastInspectError)message.textContent='';
+      lastInspectError='';
+    };
+    const runInspection=()=>{
+      if(!cameraAvailable||!root||pageToken!==token)return;
+      inspectionState='pending';
+      const req=++inspectionReq;
+      const valid=()=>pageToken===token&&inspectionReq===req&&cameraAvailable;
+      inspect.hidden=false;
+      for(const b of choices)b.disabled=true;
+      if(statusEl){
+        statusEl.dataset.tone='checking';
+        statusEl.textContent='Checking camera for new files...';
+        statusEl.hidden=false;
+      }
+      bindImportActions(root,token,valid,statusEl).then(()=>{
+        if(!valid())return;
+        inspectionState='ready';
+        if(lastInspectError&&message.textContent===lastInspectError)message.textContent='';
+        lastInspectError='';
+      }).catch(e=>{
+        if(!valid())return;
+        inspectionState='failed';
+        const friendly=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'');
+        lastInspectError=friendly;
+        message.textContent=friendly;
+        inspect.hidden=false;
+        inspect.disabled=true;
+        if(statusEl){
+          statusEl.dataset.tone='error';
+          statusEl.replaceChildren(`Could not check camera: ${friendly} `);
+          const retryBtn=document.createElement('button');
+          retryBtn.type='button';
+          retryBtn.className='folder-retry-btn';
+          retryBtn.textContent='Retry';
+          retryBtn.onclick=()=>runInspection();
+          statusEl.append(retryBtn);
+          statusEl.hidden=false;
+        }
+      });
+    };
     stripTabHooks={
       onStateChange:state=>{
         panel.dataset.state=state;
-        if(!cameraAvailable){inspection=null;for(const b of choices)b.disabled=true}
-        else if(root&&!inspection){const request=inspection={};const valid=()=>pageToken===token&&inspection===request&&cameraAvailable;
-          bindImportActions(root,token,valid).catch(e=>{if(valid())message.textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'')})}
+        if(!cameraAvailable)resetOffline();
+        else if(root&&inspectionState==='idle')runInspection();
+      },
+      onTransferIdle:()=>{
+        if(cameraAvailable&&root&&inspectionState==='failed')runInspection();
       },
     };
     repaintGlobalStrip();
@@ -977,7 +1152,7 @@ async function openClip(id, local, watch, reviewFile, candidateWatches) {
   let popup,lost=false;
   callbacks.ready=()=>{popup?.remove();popup=null};
   if(!local){
-    const session={lost(){if(!alive()||lost)return;lost=true;callbacks.suspend?.();
+    const session={lost(){if(!alive()||lost)return;lost=true;photoPrefetch.clear();callbacks.suspend?.();
       popup?.remove();popup=document.createElement('section');popup.setAttribute('role','alert');popup.className='video-status';popup.textContent='Camera connection lost. ';dlg.querySelector('.view').append(popup);
       const retry=button('Reconnect',()=>{if(recovery)recovery.retryNow();else void gallery(false,true)},popup);popup.style.pointerEvents='auto';retry.focus();
     },connected(rows){if(!lost||!alive())return;lost=false;
@@ -998,7 +1173,6 @@ async function openClip(id, local, watch, reviewFile, candidateWatches) {
     })();
   }else if(!local&&!reviewFile)bindCameraClipDelete(deleteAction,()=>file,dlg,signal,openDownload,()=>gallery(false));
   if(!deleteAction.disabled)dlg.addEventListener('keydown',e=>deleteShortcut(e,deleteAction),{signal});
-  void showCaptureMetadata(dlg,file,()=>dlg.open&&token===previewToken);
   const watches=candidateWatches??(reviewFile?[]:[...article.querySelectorAll('[data-clip]:not([hidden]) .watch')].filter(el=>el.checkVisibility({visibilityProperty:true}))),position=watches.indexOf(watch);
   for(const [step,selector] of [[-1,'.edge-skip.prev,[aria-label="Previous clip"]'],[1,'.edge-skip.next,[aria-label="Next clip"]']])for(const b of dlg.querySelectorAll(selector)){const next=watches[position+step];b.disabled=!next;b.onclick=()=>next?.click()}
   if(!reviewFile&&!local&&window.personal){
@@ -1016,9 +1190,35 @@ async function openClip(id, local, watch, reviewFile, candidateWatches) {
       }
       if(!result.cachedPath||url.protocol!=='file:')throw Error('No playable file');return result;
     };
-     return showVideo(dlg,file,!local&&file.verifiedPreviewPair===true,resolve,alive,signal,callbacks);
+    const videoDone=showVideo(dlg,file,!local&&file.verifiedPreviewPair===true,resolve,alive,signal,callbacks);
+    void showCaptureMetadata(dlg,file,alive);
+    return videoDone;
   }
-  dlg.querySelector('.dock').style.display='none';dlg.querySelector('small').textContent='S: select. H: favorite.';
+  const dock=dlg.querySelector('.dock'),view=dlg.querySelector('.view');
+  dock.hidden=false;dock.style.display='';dock.classList.add('photo-mode');
+  view.classList.remove('video-surface');view.classList.add('photo-surface');view.style.aspectRatio='';
+  dlg._syncZoomLabel?.();
+  dlg.querySelector('.viewer-hints').textContent='Up/Down: prev/next · Double-click: zoom 200% · Scroll: zoom · F: fullscreen · S: select · H: favorite';
+  const photoCacheKey=targetFile=>!targetFile||!targetFile.id||!/\.jpe?g$/i.test(targetFile.name)
+    ?null
+    :`${targetFile.cameraSerial??''}|${targetFile.id}|${targetFile.sourceUrl??''}`;
+  async function loadOwnedCameraPhoto(targetFile,predecodeDataUrl=false){
+    const reply=await window.personal.viewerPhoto(targetFile.id);
+    if(typeof reply==='string'){
+      const raw=atob(reply),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      if(!validBytes(targetFile.bytes))targetFile.bytes=bytes.byteLength;
+      const source='data:image/jpeg;base64,'+reply;
+      if(predecodeDataUrl&&source.startsWith('data:')){
+        await new Promise(resolve=>{const img=new Image();img.onload=img.onerror=()=>resolve();img.src=source});
+      }
+      return {source,photoBytes:bytes,size:bytes.byteLength,streamed:false};
+    }
+    if(reply&&typeof reply==='object'&&typeof reply.source==='string'&&/^luna-preview:\/\/media\/[^/]+$/.test(reply.source)){
+      if(!validBytes(targetFile.bytes)&&validBytes(reply.size))targetFile.bytes=reply.size;
+      return {source:reply.source,photoBytes:null,size:validBytes(reply.size)?reply.size:null,streamed:true};
+    }
+    throw Error('Camera preview changed');
+  }
   let photoRevision=0,photoRetry,photoRelease=null;
   const releasePhotoStream=()=>{const done=photoRelease;photoRelease=null;return done?done():Promise.resolve(undefined)};
   signal.addEventListener('abort',()=>{void releasePhotoStream()},{once:true});
@@ -1038,16 +1238,18 @@ async function openClip(id, local, watch, reviewFile, candidateWatches) {
     let photoBytes=null;
     let result;
     if(owned){
-      const reply=await window.personal.viewerPhoto(file.id);
-      if(typeof reply==='string'){
-        const raw=atob(reply);photoBytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)photoBytes[i]=raw.charCodeAt(i);
-        if(!validBytes(file.bytes))file.bytes=photoBytes.byteLength;
-        result={source:'data:image/jpeg;base64,'+reply,cachedPath:file.name};
-      }else if(reply&&typeof reply==='object'&&typeof reply.source==='string'&&/^luna-preview:\/\/media\/[^/]+$/.test(reply.source)){
-        if(!validBytes(file.bytes)&&validBytes(reply.size))file.bytes=reply.size;
-        result={source:reply.source,cachedPath:file.name,streamed:true};
-        photoRelease=()=>Promise.resolve(window.personal?.releasePreview?.(reply.source)).catch(()=>undefined);
-      }else throw Error('Camera preview changed');
+      const cacheKey=photoCacheKey(file);
+      const cached=cacheKey?photoPrefetch.take(cacheKey):{hit:false};
+      const entry=cached.hit?(cached.promise?await cached.promise:cached.value):await loadOwnedCameraPhoto(file,false);
+      if(!current()){releaseStreamEntry(entry);return}
+      if(!validBytes(file.bytes)&&validBytes(entry.size))file.bytes=entry.size;
+      photoBytes=entry.photoBytes;
+      if(entry.streamed){
+        result={source:entry.source,cachedPath:file.name,streamed:true};
+        photoRelease=()=>Promise.resolve(window.personal?.releasePreview?.(entry.source)).catch(()=>undefined);
+      }else{
+        result={source:entry.source,cachedPath:file.name};
+      }
     }else result=local && file instanceof File ? {source: objectUrl = URL.createObjectURL(file), cachedPath:file.name} : await window.luna.previewFile(file, [...(reviewFile?cameraFiles:files).values()]);
     if (!current()) { void releasePhotoStream(); return; }
     const srcUrl=new URL(result.source);
@@ -1059,13 +1261,28 @@ async function openClip(id, local, watch, reviewFile, candidateWatches) {
     const metadata=dlg.querySelector('.metadata-pane'),fields=document.createElement('dl'),heading=document.createElement('h4');heading.textContent='File';metadata.insertBefore(heading,detail);metadata.insertBefore(fields,detail);
     const field=(key,value)=>{if(value==null||value==='')return;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=key;dd.textContent=value;if(key==='Size')dd.className='file-size-dd';fields.append(dt,dd)};
     field('Name',file.name);field('Format',file.name.split('.').pop().toUpperCase());field('Size',formatSize(file.bytes??file.size));field('Source',(result.cachedPath||result.fileName||file.name).split(/[\\/]/).pop());
-    heading.className=fields.className='photo-fields';media.onload=()=>{if(current()){detail.textContent='';callbacks.ready()}};
-    media.onerror=async()=>{const reason=await releasePhotoStream();if(current()){media.remove();callbacks.ready();showPhotoError(reason?previewFailure(reason):'Cannot decode this file')}};bindTransport(dlg,media);media.src=result.source;
-    if(photoBytes)void showCaptureMetadata(dlg,file,current,photoBytes);
+    heading.className=fields.className='photo-fields';
+    const canPrefetch=()=>current()&&!lost&&!local&&!reviewFile&&cameraAvailable&&!isTransferActive()&&typeof window.personal?.viewerPhoto==='function';
+    const scheduleNeighbor=step=>{
+      if(position<0||!canPrefetch())return Promise.resolve(false);
+      const neighborId=watches[position+step]?.closest?.('[data-clip]')?.dataset?.clip;
+      const neighborFile=neighborId!=null?files.get(neighborId):null;
+      const key=photoCacheKey(neighborFile);
+      if(!key)return Promise.resolve(false);
+      return photoPrefetch.schedule(key,()=>loadOwnedCameraPhoto(neighborFile,true),canPrefetch);
+    };
+    media.onload=()=>{
+      if(!current())return;
+      detail.textContent='';callbacks.ready();
+      if(position>=0&&canPrefetch())void scheduleNeighbor(1).then(()=>{if(canPrefetch())void scheduleNeighbor(-1)});
+    };
+    media.onerror=async()=>{const reason=await releasePhotoStream();if(current()){media.remove();callbacks.ready();showPhotoError(reason?previewFailure(reason):'Cannot decode this file')}};
+    bindTransport(dlg,media);media.src=result.source;
+    void showCaptureMetadata(dlg,file,current,photoBytes);
   } catch(error) { void releasePhotoStream(); if(current()){callbacks.ready();showPhotoError(previewFailure(error))} }
   }callbacks.retry=photo;await photo();
 }
-dlg.addEventListener('close',()=>{ ++previewToken; dlg.replaceChildren(); if(objectUrl) URL.revokeObjectURL(objectUrl); objectUrl=null; origin?.focus({preventScroll:true}); });
+dlg.addEventListener('close',()=>{ ++previewToken; photoPrefetch.clear(); dlg.replaceChildren(); if(objectUrl) URL.revokeObjectURL(objectUrl); objectUrl=null; origin?.focus({preventScroll:true}); });
 // M01: backdrop click closes only the topmost open <dialog>; drag from inside out never closes it.
 {
   let backdropTarget=null;

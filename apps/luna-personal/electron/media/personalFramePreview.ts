@@ -83,6 +83,29 @@ export function beginFramePreview(owner: object): Lease {
   active.set(owner, lease)
   return lease
 }
+const activePhotos = new WeakMap<object, Lease[]>()
+export function beginPhotoPreview(owner: object, maxConcurrent = 4): Lease {
+  const limit = Math.max(1, maxConcurrent)
+  let existing = activePhotos.get(owner)
+  if (!existing) {
+    existing = []
+    activePhotos.set(owner, existing)
+  }
+  const list = existing
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].controller.signal.aborted) list.splice(i, 1)
+  }
+  while (list.length >= limit) {
+    list.shift()?.controller.abort()
+  }
+  const lease: Lease = { token: randomUUID(), controller: new AbortController() }
+  list.push(lease)
+  lease.controller.signal.addEventListener('abort', () => {
+    const idx = list.indexOf(lease)
+    if (idx >= 0) list.splice(idx, 1)
+  }, { once: true })
+  return lease
+}
 export function frameTimes(owner: object, token: string, binary: string) {
   const lease = active.get(owner)
   if (!lease?.cachedPath || lease.token !== token) throw Error('Preview changed')

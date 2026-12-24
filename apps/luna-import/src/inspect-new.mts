@@ -49,7 +49,8 @@ function inventory(root:string){
   walk('');return entries;
 }
 
-export async function inspectNew(catalog:unknown,media:string,profile:string,archive:string,refresh=false){
+export type InspectNewOptions={fastPresent?:boolean;focusNames?:ReadonlySet<string>};
+export async function inspectNew(catalog:unknown,media:string,profile:string,archive:string,refresh=false,options?:InspectNewOptions){
   const c=catalog as {state?:unknown,names?:unknown}|null;
   if(c?.state!=='ready'||!Array.isArray(c.names)||!c.names.every(n=>typeof n==='string'&&original(n))||!media.trim())return blocked('Invalid catalog');
   const names:string[]=c.names,counts=new Map<string,number>();
@@ -64,8 +65,10 @@ export async function inspectNew(catalog:unknown,media:string,profile:string,arc
     for(const r of history.roots)if(r.role!=='archive')disjoint(String(r.path),root);
     const pin=archivePin(profile,root);
     const entries=inventory(root),cache=scanCache(profile,root,refresh);
+    const fastPresent=options?.fastPresent===true&&!refresh,focus=options?.focusNames;
     const rows=[];
     for(const name of names){
+      if(focus&&!focus.has(name))continue;
       const k=key(name),named=entries.filter(f=>key(basename(f.path))===k);
       const receipt=history.receipts.find(r=>key(String(r.name))===k);
       let state:string,paths=named.map(f=>f.path);
@@ -73,6 +76,14 @@ export async function inspectNew(catalog:unknown,media:string,profile:string,arc
         (receipt&&(receipt.media!==media||receipt.source!==directory+name)))state='Conflict';
       else if(history.targets.has(join(root,name).toLowerCase()))state='Target reserved';
       else if(!receipt)state=named.length?'Found':'New';
+      else if(fastPresent&&named.length===1){
+        const f=named[0];
+        if(f.bytes!==receipt.bytes)state='Conflict';
+        else{
+          const cachedHash=cache.peek(f.path,f.signature);
+          state=cachedHash!==undefined?(cachedHash===receipt.sha256?'Cached candidate':'Conflict'):'Present matching receipt';
+        }
+      }
       else{
         const matches:string[]=[],cachedMatches:string[]=[];let skipped=false;
         for(const f of named.length?named:entries){

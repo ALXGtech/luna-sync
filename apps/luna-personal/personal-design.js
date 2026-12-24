@@ -224,7 +224,7 @@ export function queueLayout(article){
   });
 }
 const retryIcon='<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
-export function drawJobs(article,jobs,{details,selected,toggle,targets,run,cancel,cancelReady,clearFinished,cameraAvailable,cameraByName,repaint,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused,canStartQueued}){
+export function drawJobs(article,jobs,{details,selected,toggle,targets,run,cancel,cancelReady,clearFinished,cameraAvailable,cameraByName,repaint,batchProgress,retryFailures,removingIds,pendingResumes,unqueueResume,resumeAllPaused,canStartQueued,pauseAllQueued,hasBatchTail}){
   const find=s=>article.querySelector(s),list=find('#job-list');
   const phase=(id,s)=>pendingResumes?.has(id)?'Queued':({Claimed:'Transferring',Restoring:'Transferring',Pausing:'Transferring',Transferring:s,Queued:s,Verified:s,Verifying:s}[s]??'Needs attention');
   const rank=(id,s)=>({Transferring:0,Verifying:0,Claimed:0,Restoring:0,Pausing:0,Queued:1,Verified:3}[s]??(pendingResumes?.has(id)?1:2));
@@ -244,10 +244,12 @@ export function drawJobs(article,jobs,{details,selected,toggle,targets,run,cance
   const activeJobRunning=[...jobs.values()].some(j=>['Transferring','Verifying','Claimed','Restoring','Pausing'].includes(j.state));
   const idleQueue=canStartQueued!==false&&!activeJobRunning;
   const pause=targets('pause');
+  const hasQueuedFollowups=Boolean(pendingResumes?.size)||Boolean(hasBatchTail);
+  const canPauseAll=pause.length>0||hasQueuedFollowups;
   const runnableQueued=idleQueue?[...jobs.entries()].filter(([id,j])=>j.state==='Queued'&&!isOriginalMissingOnCamera(j,cameraCtx)&&!retryFailures?.has(id)&&!pendingResumes?.has(id)&&targets('run',[id]).length).map(([id])=>id):[];
   const resumablePaused=[...jobs.entries()].filter(([id,j])=>!isOriginalMissingOnCamera(j,cameraCtx)&&!retryFailures?.has(id)&&!pendingResumes?.has(id)&&((j.state==='Paused'&&targets('resume',[id]).length)||(j.state==='Transfer paused'&&targets('resume-transfer',[id]).length))).map(([id])=>id);
   const startableAll=[...runnableQueued,...resumablePaused];
-  const allAction=!idleQueue&&pause.length?'pause':(startableAll.length?'start':(pause.length?'pause':'resume'));
+  const allAction=!idleQueue&&canPauseAll?'pause':(startableAll.length?'start':(canPauseAll?'pause':'resume'));
   const actionable=id=>jobs.get(id)?.actions?.includes('cancel')&&!['Verifying','Verified'].includes(jobs.get(id).state);
   function bindCancel(b,scope,ids,title){
     b.disabled=!cancelReady||!ids.some(actionable);b.title=title;b.setAttribute('aria-label',title);
@@ -265,7 +267,8 @@ export function drawJobs(article,jobs,{details,selected,toggle,targets,run,cance
   const all=find('#toggle-all');
   if(allAction==='pause'){
     const caption='Pause all queued';
-    all.textContent=caption;bind(all,'pause',pause,caption);
+    all.textContent=caption;all.disabled=!canPauseAll;all.title=caption;all.setAttribute('aria-label',caption);
+    all.onclick=canPauseAll?()=>(pauseAllQueued?pauseAllQueued(pause):run('pause',pause)):null;
   }else if(allAction==='start'&&runnableQueued.length>0&&resumablePaused.length===0){
     const label='Start all queued downloads';
     all.textContent=`Start queued (${runnableQueued.length})`;
@@ -403,7 +406,7 @@ export function drawJobs(article,jobs,{details,selected,toggle,targets,run,cance
     else if(cachedThumbUrl){thumbKey='cached:'+cachedThumbUrl}
     else if(j.state==='Verified'&&j.filePresent===false){thumbKey='note:removed';noteText='File removed'}
     else if(j.state!=='Verified'&&cameraAvailable&&!camFile){thumbKey='note:not-on-camera';noteText='Not on camera'}
-    else if(j.state!=='Verified'&&cameraAvailable===false){thumbKey='note:offline';noteText='Camera offline'}
+    else if(j.state!=='Verified'&&cameraAvailable===false&&!activeJobRunning&&canStartQueued!==false){thumbKey='note:offline';noteText='Camera offline'}
     else if(j.state==='Blocked'||j.state==='Indeterminate'){thumbKey='note:failed';noteText='Failed'}
     else{thumbKey='note:media';noteText=isPhoto?'Photo':'Video'}
     if(el.dataset.thumbKey!==thumbKey){
@@ -461,18 +464,39 @@ export function installPlayer(dlg,options={}){
   const dock=player.querySelector('.dock');
   const releaseVideo=videoInput(view,()=>player.querySelector('#play').click(),fullscreen.toggle);
   dock.onpointerdown=()=>dock.classList.add('pointer-focus');
+  const isPhoto=()=>view.classList.contains('photo-surface')||(Boolean(view.querySelector('img'))&&!view.querySelector('video'));
   let scale=1,offset={x:0,y:0},drag=null;
   function paint(){
     const clamp=(v,n)=>Math.max(-n,Math.min(n,v));
     offset={x:clamp(offset.x,view.clientWidth*(scale-1)/2),y:clamp(offset.y,view.clientHeight*(scale-1)/2)};
     view.style.setProperty('--media-transform',scale===1&&offset.x===0&&offset.y===0?'none':`translate(${offset.x}px,${offset.y}px) scale(${scale})`);
     view.style.cursor=drag?'grabbing':scale>1?'grab':'default';
-    zoom.textContent=scale*100+'%';
+    zoom.textContent=Math.round(scale*100)+'%';
     zoom.dataset.zoomed=String(scale>1);
-    zoom.title=scale>1?'Click to reset zoom to 100%':'Zoom (scroll to zoom)';
+    const zoomLabel=isPhoto()
+      ?(scale>1?'Click to reset zoom to 100%':'Click to zoom to 200% (scroll up to 600%)')
+      :(scale>1?'Click to reset zoom to 100%':'Zoom (scroll to zoom)');
+    zoom.title=zoomLabel;
+    zoom.setAttribute('aria-label',zoomLabel);
   }
-  zoom.onclick=()=>{if(scale>1){scale=1;offset={x:0,y:0};paint()}view.focus({preventScroll:true})};
-  view.onwheel=e=>{if(e.target.closest('button,.fs-top-bar')||!e.deltaY)return;e.preventDefault();const r=view.getBoundingClientRect(),next=Math.max(1,Math.min(4,scale-Math.sign(e.deltaY)*.25));offset=zoomOffsetAroundPoint(offset,scale,next,e.clientX-r.x-r.width/2,e.clientY-r.y-r.height/2);scale=next;paint()};
+  dlg._syncZoomLabel=paint;
+  zoom.onclick=()=>{if(scale>1){scale=1;offset={x:0,y:0}}else if(isPhoto()){scale=2;offset={x:0,y:0}}paint();view.focus({preventScroll:true})};
+  view.onwheel=e=>{if(e.target.closest('button,.fs-top-bar')||!e.deltaY)return;e.preventDefault();const r=view.getBoundingClientRect(),photoMode=isPhoto(),maxScale=photoMode?6:4,dir=-Math.sign(e.deltaY),step=photoMode&&((dir>0&&scale>=2)||(dir<0&&scale>2))?0.5:0.25,next=Math.max(1,Math.min(maxScale,scale+dir*step));offset=zoomOffsetAroundPoint(offset,scale,next,e.clientX-r.x-r.width/2,e.clientY-r.y-r.height/2);scale=next;paint()};
+  // Keep videoInput's view.ondblclick intact by listening separately for photo double-click zoom.
+  const onPhotoDblClick=e=>{
+    if(!(e.target instanceof Element)||!e.target.closest('img')||e.target.closest('button,.fs-top-bar'))return;
+    e.preventDefault();
+    const next=scale>1?1:2;
+    if(next===1){
+      offset={x:0,y:0};
+    }else{
+      const r=view.getBoundingClientRect();
+      offset=zoomOffsetAroundPoint(offset,scale,next,e.clientX-r.x-r.width/2,e.clientY-r.y-r.height/2);
+    }
+    scale=next;
+    paint();
+  };
+  view.addEventListener('dblclick',onPhotoDblClick);
   view.onpointerdown=e=>{
     if(e.button!==0||drag||e.target.closest('button,.fs-top-bar'))return;
     e.preventDefault();view.focus({preventScroll:true});e.target.setPointerCapture(e.pointerId);
@@ -516,8 +540,9 @@ export function installPlayer(dlg,options={}){
     if(e.code==='Space'){e.preventDefault();if(!e.repeat)player.querySelector('#play').click()}
     if(['ArrowLeft','ArrowRight'].includes(e.key)&&Number.isFinite(video.duration)){e.preventDefault();video.currentTime=Math.min(video.duration,Math.max(0,video.currentTime+(e.key==='ArrowLeft'?-5:5)))}
   };
+  paint();
   view.focus({preventScroll:true});
-  const cleanup=()=>{observer.disconnect();dlg.onmousedown=dlg.onkeydown=null};
+  const cleanup=()=>{observer.disconnect();view.removeEventListener('dblclick',onPhotoDblClick);if(dlg._syncZoomLabel===paint)delete dlg._syncZoomLabel;dlg.onmousedown=dlg.onkeydown=null};
   cleanup.resetZoom=()=>{scale=1;offset={x:0,y:0};paint()};
   return cleanup;
 }
@@ -533,8 +558,9 @@ export function formatPlayerTime(seconds,showHours=false){
   const pad=n=>String(n).padStart(2,'0');
   return showHours||h>0?`${h}:${pad(m)}:${pad(s)}`:`${pad(m)}:${pad(s)}`;
 }
-export function bindTransport(dlg,media){const dock=dlg.querySelector('.dock'),view=dlg.querySelector('.view');Object.assign(media.style,{position:'absolute',inset:'0',width:'100%',height:'100%',objectFit:'contain'});view.style.aspectRatio='16/9';view.prepend(media);media.draggable=false;if(media.tagName!=='VIDEO'){dock.hidden=true;return}
-  dock.hidden=false;
+export function bindTransport(dlg,media){const dock=dlg.querySelector('.dock'),view=dlg.querySelector('.view');Object.assign(media.style,{position:'absolute',inset:'0',width:'100%',height:'100%',objectFit:'contain'});view.prepend(media);media.draggable=false;if(media.tagName!=='VIDEO'){view.classList.remove('video-surface');view.classList.add('photo-surface');view.style.aspectRatio='';dock.hidden=false;dock.style.display='';dock.classList.add('photo-mode');dlg._syncZoomLabel?.();return}
+  view.classList.remove('photo-surface');view.classList.add('video-surface');view.style.aspectRatio='16/9';
+  dock.hidden=false;dock.style.display='';dock.classList.remove('photo-mode');dlg._syncZoomLabel?.();
   const seek=dlg.querySelector('#seek'),play=dlg.querySelector('#play'),clock=dlg.querySelector('#clock');seek.step='any';seek.min=0;seek.value=0;play.disabled=false;
   const update=()=>{const dur=Number.isFinite(media.duration)?media.duration:NaN,hasHours=Number.isFinite(dur)&&dur>=3600||media.currentTime>=3600;seek.max=Number.isFinite(dur)?dur:0;seek.disabled=!Number.isFinite(dur);seek.value=media.currentTime;clock.textContent=`${formatPlayerTime(media.currentTime,hasHours)} / ${Number.isFinite(dur)?formatPlayerTime(dur,hasHours):'--:--'}`;play.innerHTML=media.paused?playIconSvg:pauseIconSvg;play.ariaLabel=play.title=media.paused?'Play':'Pause'};
   media.onloadedmetadata=media.ontimeupdate=media.onpause=media.onplay=update;seek.oninput=()=>{if(Number.isFinite(media.duration))media.currentTime=Number(seek.value)};play.onclick=()=>media.paused?media.play().catch(()=>{}):media.pause();

@@ -7,7 +7,7 @@ import {existsSync,lstatSync,readdirSync} from 'node:fs';
 import {networkInterfaces} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {controlledRun,queueAction,queueSnapshot,recoverDeadCameraClaims} from './personal-queue-actions.mjs';
+import {controlledRun,queueAction,queueRunBatch,queueSnapshot,recoverDeadCameraClaims} from './personal-queue-actions.mjs';
 import {cancelSelection} from './personal-queue-cancel.mjs';
 import {review,decide} from './personal-partials.mjs';
 import {checkDestinationDir,clearFinishedJobs,destination,ensureArchiveEnrolled,locateArchiveApply,locateArchiveReview,personalJobs} from './personal-destinations.mjs';
@@ -46,7 +46,20 @@ function cameraAddress(){
   if(ips.length!==1)throw Error('Expected one camera network interface');
   return ips[0].address;
 }
-function inspectUnbound(root,names){
+const ALREADY_SAVED_STATES=new Set(['Matches receipt','Cached candidate','Present matching receipt','Found']);
+function buildInspectSummary(rows,newNames,restoreNames){
+  const newSet=new Set(newNames),restoreSet=new Set(restoreNames);
+  let newCount=0,alreadySavedCount=0,removedCount=0,queuedCount=0,attentionCount=0;
+  for(const row of rows){
+    if(newSet.has(row.name))newCount++;
+    else if(restoreSet.has(row.name))removedCount++;
+    else if(row.queueState)queuedCount++;
+    else if(ALREADY_SAVED_STATES.has(row.state))alreadySavedCount++;
+    else attentionCount++;
+  }
+  return {cameraTotal:rows.length,newCount,alreadySavedCount,removedCount,queuedCount,attentionCount};
+}
+function inspectUnbound(root,names,wantSummary=false){
   const checked=checkDestinationDir(root);
   const entries=readdirSync(checked);
   const present=new Set();
@@ -58,20 +71,116 @@ function inspectUnbound(root,names){
   const validNames=names.filter(original);
   const counts=new Map();
   for(const n of validNames){const k=n.normalize('NFKC').toLowerCase();counts.set(k,(counts.get(k)??0)+1)}
-  const newNames=validNames.filter(n=>{
+  const newNames=[];
+  let alreadySavedCount=0,attentionCount=0;
+  for(const n of validNames){
     const k=n.normalize('NFKC').toLowerCase();
-    return counts.get(k)===1&&!present.has(k);
-  });
-  return {state:'Ready',newNames,restoreNames:[]};
+    if(counts.get(k)!==1)attentionCount++;
+    else if(present.has(k))alreadySavedCount++;
+    else newNames.push(n);
+  }
+  const base={state:'Ready',newNames,restoreNames:[]};
+  if(!wantSummary)return base;
+  return {...base,summary:{cameraTotal:validNames.length,newCount:newNames.length,alreadySavedCount,removedCount:0,queuedCount:0,attentionCount}};
 }
-async function inspect({profile,root},names){
+async function inspect({profile,root},names,wantSummary=false){
   const media=resolveMediaKey(profile);
-  const scan=await inspectQueue(profile,{archive:root,media,catalog:{state:'ready',names:names.filter(original)}});
+  const scan=await inspectQueue(profile,{archive:root,media,catalog:{state:'ready',names:names.filter(original)}},{fastPresent:true});
   if(scan.state!=='ready')throw Error(scan.state);
   const recycleBinNames=findRecycledMatches(profile,root,media,scan.restoreCandidates);
-  return {state:'Ready',newNames:scan.inspectNew,restoreNames:scan.restoreCandidates,...(recycleBinNames.length?{recycleBinNames}:{})};
+  const base={state:'Ready',newNames:scan.inspectNew,restoreNames:scan.restoreCandidates,...(recycleBinNames.length?{recycleBinNames}:{})};
+  if(!wantSummary)return base;
+  return {...base,summary:buildInspectSummary(scan.rows,scan.inspectNew,scan.restoreCandidates)};
 }
-async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,resumePaused=false,allowRestore=false){
+function createBatchControl(signal){
+  let holdDepth=0;
+  let stopAfterCurrent=false;
+  let timer;
+  let waiters=[];
+  const wake=()=>{
+    clearTimeout(timer);
+    timer=undefined;
+    const list=waiters.splice(0,waiters.length);
+    for(const resolve of list)resolve();
+  };
+  const onAbort=()=>wake();
+  signal?.addEventListener('abort',onAbort,{once:true});
+  const armTimer=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(()=>{
+      holdDepth=0;
+      wake();
+    },8000);
+    timer.unref?.();
+  };
+  return {
+    hold(){
+      holdDepth++;
+      armTimer();
+    },
+    release(){
+      if(holdDepth>0)holdDepth--;
+      if(holdDepth===0)wake();
+    },
+    waitHold(waitSignal){
+      if(holdDepth===0||signal?.aborted||waitSignal?.aborted)return Promise.resolve();
+      return new Promise(resolve=>{
+        let done=false;
+        const finish=()=>{
+          if(done)return;
+          done=true;
+          waitSignal?.removeEventListener('abort',finish);
+          waiters=waiters.filter(fn=>fn!==finish);
+          resolve();
+        };
+        waiters.push(finish);
+        waitSignal?.addEventListener('abort',finish,{once:true});
+      });
+    },
+    requestStop(){
+      stopAfterCurrent=true;
+    },
+    resetStop(stopped=false){
+      stopAfterCurrent=Boolean(stopped);
+    },
+    shouldStop(){
+      return stopAfterCurrent;
+    },
+    dispose(){
+      holdDepth=0;
+      stopAfterCurrent=false;
+      signal?.removeEventListener('abort',onAbort);
+      wake();
+    },
+  };
+}
+function usesCameraOrigin(profile,ids,states){
+  if(!Array.isArray(ids)||!ids.length)return false;
+  const idSet=new Set(ids);
+  const routes=new Map();
+  for(const row of personalJobs(profile)){
+    if(!idSet.has(row.id))continue;
+    if(states&&!states.has(row.state))continue;
+    const key=`${row.role}\0${row.root}`;
+    try{
+      if(!routes.has(key)){
+        const route=destination(profile,row.root,row.role,{existingOnly:true});
+        routes.set(key,new Map(listJobs(route.profile).map(j=>[route.displayId(j.id),j])));
+      }
+      if(routes.get(key).get(row.id)?.cameraOrigin===origin)return true;
+    }catch{/* Invalid or missing destination fails normally inside the action handler. */}
+  }
+  return false;
+}
+function requestedDeleteTargets(marks,selection){
+  const unchecked=new Set(selection.unchecked??[]);
+  if(selection.mode==='selected'){
+    const visible=new Set(selection.visible??[]);
+    return (selection.selected??[]).filter(p=>visible.has(p)&&!unchecked.has(p));
+  }
+  return marks.filter(m=>m.favorite===false&&!unchecked.has(m.path)).map(m=>m.path);
+}
+async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,resumePaused=false,allowRestore=false,hooks){
   const {profile,root,role,displayId}=route;
   const media=resolveMediaKey(profile);
   const current=name=>listJobs(profile).findLast(j=>j.role===role&&j.root.toLowerCase()===root.toLowerCase()&&j.targetKey===name.toLowerCase());
@@ -168,6 +277,7 @@ async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,r
   readyToRun.sort((a,b)=>a.idx-b.idx);
   for(const item of readyToRun){
     const id=displayId(item.reserved.id);
+    if(hooks?.waitHold)await hooks.waitHold(signal);
     if(signal?.aborted){
       outcomes[item.idx]={name:item.name,id,state:'Queued'};
       continue;
@@ -175,6 +285,10 @@ async function saveBatch(route,names,restore,wantLrv=false,ownedAddress,signal,r
     const live=current(item.name);
     if(!live||live.id!==item.reserved.id){
       outcomes[item.idx]={name:item.name,id,state:'Cancelled'};
+      continue;
+    }
+    if(hooks?.shouldStop?.()){
+      outcomes[item.idx]={name:item.name,id,state:live.state,...(live.reason?{reason:live.reason}:{})};
       continue;
     }
     if(!item.retry&&!item.verify&&!item.resumeTransfer&&live.state==='Paused'){
@@ -234,19 +348,33 @@ async function probeCameraPaths(address,inventory,targetPaths,signal){
 }
 async function reviewedCamera(names,address,signal){
   if(!names.length||!names.every(original)||new Set(names.map(n=>n.toLowerCase())).size!==names.length)throw Error('Invalid reviewed selection');
+  signal?.throwIfAborted();
   const page=await personalGalleryPaths(address),paths=new Set(page?.paths);
   if(!page?.serial||names.some(n=>!paths.has(directory+n)))throw Error('Camera selection changed. Review again.');
-  const files=[];
-  for(const name of names){
-    const {size,version}=await probeInfo(origin,name,signal,false,address);
-    const [tag]=JSON.parse(version);
-    if(typeof tag!=='string'||!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag))throw Error('Camera file version unavailable');
-    files.push({size,version});
+  const files=new Array(names.length);
+  for(let i=0;i<names.length;i+=4){
+    signal?.throwIfAborted();
+    const chunk=names.slice(i,i+4);
+    const batchCtl=new AbortController();
+    const probeSignal=signal?AbortSignal.any([signal,batchCtl.signal]):batchCtl.signal;
+    const promises=chunk.map(async(name,offset)=>{
+      const {size,version}=await probeInfo(origin,name,probeSignal,false,address);
+      const [tag]=JSON.parse(version);
+      if(typeof tag!=='string'||!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag))throw Error('Camera file version unavailable');
+      files[i+offset]={size,version};
+    });
+    try{
+      await Promise.all(promises);
+    }catch(e){
+      batchCtl.abort(e);
+      await Promise.allSettled(promises);
+      throw e;
+    }
   }
   return {serial:page.serial,files};
 }
 
-async function execute([action,profile,role,root,...names],ownedAddress,signal){
+async function execute([action,profile,role,root,...names],ownedAddress,signal,hooks){
   if(action==='list'&&profile&&!role)emit({jobs:personalJobs(profile)});
   else if(action==='camera-delete-check-offline'&&profile){
     emit(checkCameraDeleteJournal({profile,journalId:role||undefined,freshScene:null}));
@@ -286,7 +414,39 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
   else if(action==='queue-cancel-apply'&&profile&&root===undefined){
     const review=JSON.parse(role);emit(await cancelSelection(profile,review.items.map(item=>item.id),review));
   }
-  else if(action==='queue-action'&&profile&&!names.length)emit(await queueAction(profile,role,JSON.parse(root),emit,ownedAddress,signal));
+  else if(action==='queue-run-batch'&&profile&&!names.length&&root===undefined){
+    recoverDeadCameraClaims(profile);
+    const ids=JSON.parse(role);
+    if(ownedAddress){
+      emit(await queueRunBatch(profile,ids,emit,ownedAddress,signal,hooks));
+    }else if(usesCameraOrigin(profile,ids,new Set(['Queued','Transfer paused']))){
+      const addr=cameraAddress();
+      const batchCtl=new AbortController();
+      const batchSignal=signal?AbortSignal.any([signal,batchCtl.signal]):batchCtl.signal;
+      emit(await withPersonalCameraBatch(
+        ()=>queueRunBatch(profile,ids,emit,addr,batchSignal,hooks),
+        ()=>batchCtl.abort(Error('Camera disconnected')),
+        batchSignal,
+      ));
+    }else{
+      emit(await queueRunBatch(profile,ids,emit,undefined,signal,hooks));
+    }
+  }
+  else if(action==='queue-action'&&profile&&!names.length){
+    const ids=JSON.parse(root);
+    if(role==='retry'&&!ownedAddress&&usesCameraOrigin(profile,ids)){
+      const addr=cameraAddress();
+      const batchCtl=new AbortController();
+      const batchSignal=signal?AbortSignal.any([signal,batchCtl.signal]):batchCtl.signal;
+      emit(await withPersonalCameraBatch(
+        ()=>queueAction(profile,role,ids,emit,addr,batchSignal),
+        ()=>batchCtl.abort(Error('Camera disconnected')),
+        batchSignal,
+      ));
+    }else{
+      emit(await queueAction(profile,role,ids,emit,ownedAddress,signal));
+    }
+  }
   else if(['save-review','save-confirm'].includes(action)&&role==='archive'){
     recoverDeadCameraClaims(profile);
     const current=names[0]==='--current-camera';if(current)names.shift();
@@ -297,7 +457,7 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
     const check=async address=>{
       const source=current?await reviewedCamera(selection,address,signal):undefined;
       const reviewRoute=destination(profile,root,role,{existingOnly:true,allowUnbound:true});
-      const review=await saveReview(profile,root,selection,resolveMediaKey(reviewRoute?.profile),source);
+      const review=await saveReview(profile,root,selection,resolveMediaKey(reviewRoute?.profile),source,signal);
       signal?.throwIfAborted();
       if(inspect)return emit(review);
       if(review.pin!==pin)return emit({stale:true});
@@ -305,15 +465,16 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
       const chosen=JSON.parse(subset);
       if(!Array.isArray(chosen)||chosen.some(n=>!allowed.delete(n)))throw Error('Invalid reviewed selection');
       if(!chosen.length)return emit({results:[]});
-      return execute(['save',profile,role,root,...(wantLrv?['--save-lrv']:[]),...(resumePaused?['--resume-paused']:[]),...chosen],address,signal);
+      return execute(['save',profile,role,root,...(wantLrv?['--save-lrv']:[]),...(resumePaused?['--resume-paused']:[]),...chosen],address,signal,hooks);
     };
     if(current&&!ownedAddress)return withPersonalCameraBatch(()=>check(cameraAddress()),()=>{});
     return check(ownedAddress);
   }
   else if(action==='inspect'&&role==='archive'&&root){
     try{
+      const wantSummary=names[0]==='--summary';if(wantSummary)names.shift();
       const route=destination(profile,root,role,{existingOnly:true,allowUnbound:true});
-      emit(route?await inspect(route,names):inspectUnbound(root,names));
+      emit(route?await inspect(route,names,wantSummary):inspectUnbound(root,names,wantSummary));
     }catch{emit({state:'Unavailable',newNames:[],restoreNames:[]})}
   }else if((action==='save'&&['archive','work'].includes(role)||['restore','new'].includes(action)&&role==='archive')&&root){
     if(action==='save')recoverDeadCameraClaims(profile);
@@ -358,14 +519,14 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
       }
       if(fallback.length){
         const run=async()=>{
-          const batch=await saveBatch(route,fallback.map(f=>f.name),true,wantLrv,ownedAddress,signal,resumePaused);
+          const batch=await saveBatch(route,fallback.map(f=>f.name),true,wantLrv,ownedAddress,signal,resumePaused,false,hooks);
           for(let j=0;j<fallback.length;j++)results[fallback[j].i]=batch[j];
         };
         if(ownedAddress)await run();else await withPersonalCameraBatch(run);
       }
     }else{
       const allowRestore=action==='save'&&role==='archive';
-      const run=async()=>{results=names.length?await saveBatch(route,names,action==='restore',wantLrv,ownedAddress,signal,resumePaused,allowRestore):[]};
+      const run=async()=>{results=names.length?await saveBatch(route,names,action==='restore',wantLrv,ownedAddress,signal,resumePaused,allowRestore,hooks):[]};
       if(ownedAddress)await run();else await withPersonalCameraBatch(run);
     }
     emit(names.length===1?results[0]:{results});
@@ -374,14 +535,61 @@ async function execute([action,profile,role,root,...names],ownedAddress,signal){
 async function serve(address){
   if(!process.send)throw Error('Private IPC required');
   const end=new AbortController();process.once('disconnect',()=>end.abort());
-  const stop=msg=>{if(msg?.type==='stop')end.abort()};process.on('message',stop);
+  const batchControl=createBatchControl(end.signal);
+  const batchHooks={waitHold:waitSignal=>batchControl.waitHold(waitSignal),shouldStop:()=>batchControl.shouldStop()};
+  let activeOp=null;
+  let activeOpId='';
+  const cancelledOps=new Set();
+  const stoppedOps=new Set();
+  const onControl=msg=>{
+    if(msg?.type==='stop'){
+      batchControl.dispose();
+      activeOp?.controller.abort(Error('aborted'));
+      end.abort();
+    }else if(msg?.type==='hold-queue'){
+      batchControl.hold();
+    }else if(msg?.type==='release-hold'){
+      batchControl.release();
+    }else if(msg?.type==='stop-after-current'){
+      if(typeof msg.opId==='string'&&msg.opId){
+        if(activeOpId===msg.opId)batchControl.requestStop();
+        else{
+          if(stoppedOps.size>=64)stoppedOps.delete(stoppedOps.values().next().value);
+          stoppedOps.add(msg.opId);
+        }
+      }else{
+        batchControl.requestStop();
+      }
+    }else if(msg?.type==='cancel-op'&&typeof msg.opId==='string'&&msg.opId){
+      if(activeOp?.opId===msg.opId&&activeOp.cancellable){
+        activeOp.controller.abort(Error('Review cancelled'));
+      }else{
+        if(cancelledOps.size>64)cancelledOps.clear();
+        cancelledOps.add(msg.opId);
+      }
+    }
+  };
+  process.on('message',onControl);
   const emitDeleteProgress=ev=>{if(process.connected)process.send({type:'camera-delete-progress',...ev})};
   await withPersonalCameraBatch(async()=>{
     for await(const [msg] of on(process,'message',{signal:end.signal})){
       if(msg.type==='stop')break;
       if(msg.type!=='operation')continue;
+      const opId=typeof msg.opId==='string'?msg.opId:undefined;
+      if(opId&&cancelledOps.delete(opId)){
+        stoppedOps.delete(opId);
+        if(process.connected)process.send({type:'done',opId,error:'Review cancelled'});
+        continue;
+      }
+      activeOpId=opId??'';
+      batchControl.resetStop(Boolean(opId&&stoppedOps.delete(opId)));
       let result;emit=value=>{result=value;if(process.connected)process.send({type:'progress',value})};
-        try{if(msg.args[0]==='gallery'){
+      let opCtl=null;
+      if(msg.args[0]==='save-review'){
+        opCtl=new AbortController();
+        activeOp={opId:opId??'',cancellable:true,controller:opCtl};
+      }
+      try{if(msg.args[0]==='gallery'){
           const page=await personalGalleryPaths(address);if(!page)throw Error('Camera catalog unavailable');result={...page,complete:true};
         }
          else if(msg.args[0]==='viewer-photo'){
@@ -398,7 +606,7 @@ async function serve(address){
          else if(msg.args[0]==='camera-review'){
            const [,profile,root,revStr,reqJson]=msg.args,{marks,selection}=JSON.parse(reqJson),revision=Number(revStr);
            const page=await personalGalleryPaths(address);if(!page?.serial)throw Error('Camera catalog unavailable');
-           const targets=selection.mode==='selected'?selection.selected:marks.filter(m=>m.favorite===false).map(m=>m.path);
+           const targets=requestedDeleteTargets(marks,selection);
            const probes=await probeCameraPaths(address,page.paths,targets,end.signal);
            const state=buildCameraReviewState({profile,root:root||undefined,serial:page.serial,revision,inventory:page.paths,marks,selection,probes,cascadeProven:true,allowUnsavedManual:selection.mode!=='synced',onProgress:emitDeleteProgress});
            result={report:{dryRun:state.dryRun,queueChecked:state.queueChecked,root:state.root,rows:state.rows,eligible:state.eligible,requestedEligible:state.requestedEligible},state,serial:page.serial};
@@ -432,7 +640,7 @@ async function serve(address){
              Object.assign(cachedPins,next.verifiedPins);
              return next;
            };
-           const initialTargets=selection.mode==='selected'?selection.selected:marks.filter(m=>m.favorite===false).map(m=>m.path);
+           const initialTargets=requestedDeleteTargets(marks,selection);
            const freshState=await scan(initialTargets,false,false);
            const exec=await executeCameraDelete({
              profile,priorState,freshState,
@@ -473,12 +681,38 @@ async function serve(address){
          else if(msg.args[0]==='telemetry'){
            result=await personalReadTelemetry(address);
          }
-         else await execute(msg.args,address,end.signal);
-        if(process.connected)process.send({type:'done',result});
-      }catch(e){if(process.connected)process.send({type:'done',error:e.message})}
+         else await execute(msg.args,address,opCtl?AbortSignal.any([end.signal,opCtl.signal]):end.signal,batchHooks);
+        if(process.connected)process.send({type:'done',...(opId?{opId}:{}),result});
+      }catch(e){if(process.connected)process.send({type:'done',...(opId?{opId}:{}),error:e.message})}
+      finally{
+        activeOpId='';
+        batchControl.resetStop(false);
+        if(opCtl&&activeOp?.controller===opCtl)activeOp=null;
+        if(opId){cancelledOps.delete(opId);stoppedOps.delete(opId)}
+      }
     }
   },()=>{if(process.connected)process.send({type:'lost'});end.abort()},end.signal,battery=>{if(process.connected)process.send({type:'telemetry',battery})}).catch(e=>{if(!end.signal.aborted)throw e});
-  process.off('message',stop);
+  process.off('message',onControl);
+  batchControl.dispose();
   if(process.connected)process.disconnect();
 }
-try{const args=process.argv.slice(2);if(args[0]==='file-owner')await serve(args[1]);else await execute(args)}catch(e){console.error(e.message);process.exitCode=1}
+try{
+  const args=process.argv.slice(2);
+  if(args[0]==='file-owner')await serve(args[1]);
+  else{
+    const batchControl=createBatchControl();
+    const onControl=msg=>{
+      if(msg?.type==='hold-queue')batchControl.hold();
+      else if(msg?.type==='release-hold')batchControl.release();
+      else if(msg?.type==='stop-after-current')batchControl.requestStop();
+    };
+    const attached=Boolean(process.connected);
+    if(attached)process.on('message',onControl);
+    try{
+      await execute(args,undefined,undefined,{waitHold:waitSignal=>batchControl.waitHold(waitSignal),shouldStop:()=>batchControl.shouldStop()});
+    }finally{
+      if(attached)process.off('message',onControl);
+      batchControl.dispose();
+    }
+  }
+}catch(e){console.error(e.message);process.exitCode=1}

@@ -13,6 +13,7 @@ dialog:not(.player-full) .viewer-layout .player .view { width:min(100cqw, calc(1
 dialog:not(.player-full) .viewer-layout .player .dock { flex:none; }
 dialog:not(.player-full) .viewer-layout .metadata-slot { min-height:0; }
 .player .view.video-surface { aspect-ratio:16/9; background:#303842; }
+dialog:not(.player-full) .viewer-layout .player .view.photo-surface { width:100%; height:100%; aspect-ratio:auto; max-height:none; background:#0d0e11; }
 .view .video-status { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:2; background:#1c2128e8; border:1px solid #3c4450; color:#f0f2f5; border-radius:8px; padding:7px 14px; font-size:13px; pointer-events:none; }
 .video-surface .proxy-action { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:4; }
 dialog[data-source] .proxy-action:focus-visible { outline:2px solid #7cc0ff; outline-offset:2px; }
@@ -38,6 +39,10 @@ dialog[data-source] button:focus-visible, dialog[data-source] input:focus-visibl
 /* Compact pro player dock */
 .player .dock { background:#14161a; border-top:1px solid #2b2f37; border-radius:0 0 8px 8px; padding:6px 12px 8px; font-size:12.5px; }
 .player .dock[hidden] { display:none; }
+.player .dock.photo-mode { padding:6px 12px; }
+.player .dock.photo-mode :is(#seek, .buffer-track, #play, #clock, .dock-volume, .speed-strip) { display:none; }
+.player .dock.photo-mode .dock-bar { justify-content:space-between; }
+.player .dock.photo-mode .dock-right { margin-left:auto; }
 .player .dock #seek { display:block; appearance:none; width:100%; height:22px; margin:0; padding:0; background:transparent; cursor:pointer; }
 .player #seek::-webkit-slider-runnable-track { height:4px; background:rgba(255,255,255,0.22); border-radius:999px; }
 .player #seek::-webkit-slider-thumb { appearance:none; width:12px; height:12px; margin-top:-4px; border-radius:50%; background:#f59e0b; border:2px solid #ffffff; box-shadow:0 1px 4px rgba(0,0,0,0.65); transition:transform .1s ease; }

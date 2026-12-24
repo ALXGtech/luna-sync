@@ -228,3 +228,59 @@ export async function queueAction(base,action,ids,emit,localAddress,signal){
   if(route.role==='archive'&&result.state==='Verified')ensureArchiveEnrolled(route.profile,route.root);
   return {...result,id:ids[0],name:job.name};
 }
+
+export async function queueRunBatch(base,ids,emit,localAddress,signal,hooks){
+  if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length)throw Error('Invalid queue action');
+  const results=[];
+  for(const id of ids){
+    if(signal?.aborted||hooks?.shouldStop?.())break;
+    if(hooks?.waitHold)await hooks.waitHold(signal);
+    if(signal?.aborted||hooks?.shouldStop?.())break;
+    const row=personalJobs(base).find(r=>r.id===id);
+    if(!row){results.push({id,state:'Cancelled'});continue}
+    if(row.state==='Paused'){results.push({id,name:row.name,state:'Paused'});continue}
+    if(row.state==='Verified'){results.push({id,name:row.name,state:'Verified'});continue}
+    if(row.state!=='Queued'&&row.state!=='Transfer paused'){
+      results.push({id,name:row.name,state:row.state,...(row.reason?{reason:row.reason}:{})});
+      continue;
+    }
+    const route=destination(base,row.root,row.role,{existingOnly:true});
+    const job=listJobs(route.profile).find(j=>route.displayId(j.id)===id);
+    if(!job||job.state!==row.state)throw Error('Queue selection changed');
+    if(!pinnedCamera(job)||job.state==='Transfer paused'&&!job.resumeToken)throw Error('Camera identity unavailable');
+    const req={origin:job.cameraOrigin,media:job.media,archive:route.root,work:route.root,role:route.role,name:job.name,jobId:job.id,saveLrv:Boolean(job.saveLrv),
+      ...(localAddress?{localAddress}:{}),
+      ...(job.state==='Transfer paused'?{resume:{id:job.id,token:job.resumeToken}}:{})};
+    try{
+      const result=await controlledRun(route.profile,req,route.displayId,({token,id:runId,...event})=>emit({...event,id:route.displayId(runId),name:job.name}),runCamera,process,signal);
+      if(result.id!==job.id)throw Error('Queue selection changed');
+      if(route.role==='archive'&&result.state==='Verified')ensureArchiveEnrolled(route.profile,route.root);
+      if(result.state==='Verified'){
+        emit({state:'Verified',name:job.name,id,role:route.role,root:route.root,bytes:result.bytes,total:result.bytes,sha256:result.sha256,actions:[]});
+      }else if(result.state==='Transfer paused'){
+        emit({state:'Transfer paused',name:job.name,id,role:route.role,root:route.root,bytes:result.checkpoint??0,total:job.sourceBytes??undefined,actions:['resume-transfer','cancel']});
+      }else if(result.state==='Paused'){
+        emit({state:'Paused',name:job.name,id,role:route.role,root:route.root,bytes:0,total:job.sourceBytes??undefined,actions:['resume','cancel']});
+      }
+      results.push({...result,id,name:job.name});
+    }catch(e){
+      const msg=e instanceof Error?e.message:String(e);
+      const after=listJobs(route.profile).find(j=>j.id===job.id);
+      if(!after){
+        results.push({id,name:job.name,state:'Cancelled'});
+      }else if(after.state==='Transfer paused'){
+        emit({state:'Transfer paused',name:job.name,id,role:route.role,root:route.root,bytes:after.checkpoint??0,total:after.sourceBytes??undefined,reason:after.reason,actions:['resume-transfer','cancel']});
+        results.push({id,name:job.name,state:'Transfer paused',reason:after.reason});
+      }else if(after.state==='Paused'){
+        emit({state:'Paused',name:job.name,id,role:route.role,root:route.root,bytes:0,total:after.sourceBytes??undefined,actions:['resume','cancel']});
+        results.push({id,name:job.name,state:'Paused'});
+      }else{
+        const actions=queueSnapshot(base).find(r=>r.id===id)?.actions??[];
+        emit({state:after.state,name:job.name,id,role:route.role,root:route.root,bytes:after.bytes??undefined,total:after.sourceBytes??undefined,reason:after.reason??msg,actions});
+        results.push({id,name:job.name,state:after.state,reason:after.reason??msg});
+      }
+      if(signal?.aborted||hooks?.shouldStop?.())break;
+    }
+  }
+  return {results};
+}

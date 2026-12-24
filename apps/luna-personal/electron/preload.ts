@@ -617,7 +617,7 @@ contextBridge.exposeInMainWorld('personal',{
   locateReview:(candidate:string)=>ipcRenderer.invoke('personal:locateReview',candidate),
   locateApply:(candidate:string,token:string)=>ipcRenderer.invoke('personal:locateApply',candidate,token),
   cameraReview:(request:unknown)=>ipcRenderer.invoke('personal:cameraReview',request),
-  cameraDeleteDecision:(token:string,confirm:boolean)=>ipcRenderer.invoke('personal:cameraDeleteDecision',token,confirm),
+  cameraDeleteDecision:(token:string,confirm:boolean,options?:{confirmUnsaved?:boolean})=>ipcRenderer.invoke('personal:cameraDeleteDecision',token,confirm,options),
   cameraDeleteCheck:(journalId?:string)=>ipcRenderer.invoke('personal:cameraDeleteCheck',journalId),
   cameraDeleteDismiss:(journalId:string)=>ipcRenderer.invoke('personal:cameraDeleteDismiss',journalId),
   onCameraDeleteProgress:(listener:(event:{phase:'review'|'delete',done:number,total:number,name:string})=>void)=>{
@@ -626,6 +626,8 @@ contextBridge.exposeInMainWorld('personal',{
     return ()=>ipcRenderer.removeListener('personal:cameraDeleteProgress',receive)
   },
   queueAction:(action:string,ids:(number|string)[])=>ipcRenderer.invoke('personal:queueAction',action,ids),
+  queueRunBatch:(ids:(number|string)[])=>ipcRenderer.invoke('personal:queueRunBatch',ids),
+  queueStopAfterCurrent:()=>ipcRenderer.invoke('personal:queueStopAfterCurrent'),
   queueClearFinished:()=>ipcRenderer.invoke('personal:queueClearFinished'),
   restartReview:(id:number|string)=>ipcRenderer.invoke('personal:restartReview',id),
   restartDecision:(token:string,confirm:boolean)=>ipcRenderer.invoke('personal:restartDecision',token,confirm),
@@ -652,6 +654,7 @@ contextBridge.exposeInMainWorld('personal',{
   wifiInventory:()=>ipcRenderer.invoke('personal:wifiInventory'),wifiBind:(b:PersonalWifiBinding & {requireRoute?:boolean,ssid?:string}):Promise<void>=>ipcRenderer.invoke('personal:wifiBind',b),
   blePrepare:(id:string)=>ipcRenderer.invoke('personal:blePrepare',id),bleCancel:(id:string)=>ipcRenderer.invoke('personal:bleCancel',id),
    saveReview:(ids:string[])=>ipcRenderer.invoke('personal:saveReview',ids),
+   cancelSaveReview:()=>ipcRenderer.invoke('personal:cancelSaveReview'),
    saveDecision:(token:string,ids:string[]|null)=>ipcRenderer.invoke('personal:saveDecision',token,ids),
    cacheStats:()=>ipcRenderer.invoke('personal:cacheStats'),
    cacheClear:()=>ipcRenderer.invoke('personal:cacheClear'),

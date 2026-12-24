@@ -69,6 +69,14 @@ button.heart.on { color:#e3a7cf!important; }
 .gallery-head > .panel[data-state] #path { display:inline; margin:0; min-width:0; overflow-wrap:anywhere; }
 .gallery-head > .panel[data-state] > .row { margin:0; flex:0 1 auto; gap:6px; }
 .gallery-head > .panel[data-state=connected] { background:#202924; border-inline-start-color:#73b28c; color:#d9e8dc; }
+.folder-import-status[hidden], .folder-bar [data-import-action][hidden] { display: none; }
+.folder-import-status { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 12.5px; line-height: 1.35; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.folder-import-status[data-tone="synced"] { color: #b7e4c7; }
+.folder-import-status[data-tone="ready"] { color: #d9e8dc; }
+.folder-import-status[data-tone="checking"] { color: #c7d6cc; }
+.folder-import-status[data-tone="error"] { color: #fca5a5; }
+.folder-retry-btn { padding: 2px 9px; font-size: 12px; cursor: pointer; }
+.folder-retry-btn:focus-visible { outline: 2px solid #8fc5ff; outline-offset: 2px; }
 .gallery-options :is(.view-switch,.thumb-sizes)[role=group]{--segments:2;position:relative;isolation:isolate;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:0;border:2px solid #393939;border-radius:9px;background:#292929}
 .gallery-options .thumb-sizes[role=group]{--segments:3}
 .gallery-options :is(.view-switch,.thumb-sizes)::before{content:'';position:absolute;inset:0 auto 0 0;width:calc(100% / var(--segments));background:#eee;border-radius:6px;z-index:-1;transition:transform .16s ease-out}
@@ -78,4 +86,15 @@ button.heart.on { color:#e3a7cf!important; }
 .gallery-options [role=group] button:focus-visible{outline:2px solid #87c6ff;outline-offset:-2px}
 .queue-file .scene{display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;text-align:center}
 .queue-file .scene-note{font-size:10px;line-height:1.15;color:#b8c0c8;padding:2px 4px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;word-break:break-word}
+dialog .actions .unsaved-confirm{order:-1;flex:1 0 100%;margin:0 0 6px;border:1px solid #d1434b;border-radius:8px;background:#2a1719;color:#fde8e8;text-align:left}
+dialog .actions .unsaved-confirm[hidden]{display:none}
+.unsaved-confirm-label{display:flex;align-items:flex-start;gap:10px;min-height:24px;padding:10px 12px;cursor:pointer;font-size:13.5px;line-height:1.4;color:#fde8e8;user-select:none}
+.unsaved-confirm-check{flex:none;width:18px;height:18px;margin-top:1px;accent-color:#d1434b;cursor:pointer}
+.unsaved-confirm-check:focus-visible{outline:2px solid #aad4ff;outline-offset:2px}
+.unsaved-confirm-check:disabled{cursor:not-allowed}
+.unsaved-confirm-label:has(.unsaved-confirm-check:disabled){opacity:.55;cursor:not-allowed}
+dialog .retry-review{min-height:44px;padding:8px 16px;cursor:pointer}
+dialog .retry-review[hidden]{display:none}
+dialog .retry-review:focus-visible{outline:2px solid #aad4ff;outline-offset:2px}
+dialog .yes:disabled{cursor:not-allowed}
 @media(prefers-reduced-motion:reduce){.gallery-options :is(.view-switch,.thumb-sizes)::before{transition:none}}

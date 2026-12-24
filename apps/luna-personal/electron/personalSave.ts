@@ -6,7 +6,7 @@ import {execFile,spawn,type ChildProcess} from 'node:child_process'
 import {get as httpGet} from 'node:http'
 import {pathToFileURL} from 'node:url'
 import {randomUUID} from 'node:crypto'
-import {beginFramePreview,openCameraPreviewUrl} from './media/personalFramePreview'
+import {beginPhotoPreview,openCameraPreviewUrl} from './media/personalFramePreview'
 import {cameraTelemetryInfo} from './devices/insta360/lunaBleCodec'
 const origins=new Map<string,string>()
 let revision=0
@@ -18,8 +18,59 @@ type CancelItem={id:JobId,name:string,state:string,bytes:number|null,eligible:bo
 type CancelReview={items:CancelItem[],requiresConfirmation:boolean}
 const validId=(id:unknown)=>typeof id==='number'?Number.isSafeInteger(id)&&id>0:typeof id==='string'&&/^[1-9]\d*:[1-9]\d*$/.test(id)&&id.split(':').every(n=>Number.isSafeInteger(Number(n)))
 let live:{id:JobId,token:string,proc:ChildProcess}|undefined
+type TransferHold={proc?:ChildProcess}
+type ActiveTransfer={opId:string,proc?:ChildProcess,stopRequested:boolean,holds:Set<TransferHold>}
+let activeTransfer:ActiveTransfer|undefined
 let busy=false
 export function hasActivePersonalTransfer():boolean{return Boolean(live)||busy}
+function beginTransfer():ActiveTransfer{
+  const transfer:ActiveTransfer={opId:randomUUID(),stopRequested:false,holds:new Set()};
+  activeTransfer=transfer;
+  return transfer;
+}
+function endTransfer(transfer:ActiveTransfer){
+  if(activeTransfer===transfer)activeTransfer=undefined;
+}
+async function withTransferHold<T>(fn:()=>Promise<T>):Promise<T>{
+  const cur=activeTransfer;
+  if(cur?.proc){
+    const proc=cur.proc;
+    const held=Boolean(proc.connected);
+    if(held)proc.send({type:'hold-queue'},()=>{});
+    try{return await fn()}finally{if(held&&proc.connected)proc.send({type:'release-hold'},()=>{})}
+  }
+  if(cur){
+    const entry:TransferHold={};
+    cur.holds.add(entry);
+    try{return await fn()}finally{
+      cur.holds.delete(entry);
+      if(entry.proc?.connected)entry.proc.send({type:'release-hold'},()=>{});
+    }
+  }
+  return await fn();
+}
+async function runTrackedTransfer(sender:WebContents|undefined,args:string[],transfer:ActiveTransfer){
+  const bindProc=(p:ChildProcess)=>{
+    transfer.proc=p;
+    if(p.connected){
+      for(const entry of transfer.holds){
+        if(!entry.proc){entry.proc=p;p.send({type:'hold-queue'},()=>{})}
+      }
+      if(transfer.stopRequested)p.send({type:'stop-after-current',opId:transfer.opId},()=>{});
+    }
+  };
+  if(sender&&owner&&sender===owner.sender){
+    bindProc(owner.proc);
+    return invoke(args,sender,{opId:transfer.opId});
+  }
+  return invoke(args,sender,{
+    opId:transfer.opId,
+    onSpawn:p=>{
+      bindProc(p);
+      p.once('close',()=>{if(transfer.proc===p)transfer.proc=undefined});
+    },
+  });
+}
 export function stopPersonalOwnerForLive():void{if(owner&&!owner.busy)owner.stop()}
 function watchWorker(proc:ChildProcess){
   proc.on('message',msg=>{
@@ -40,41 +91,68 @@ function pauseTransfer(id:JobId){
     proc.send({type:'pause',id,token},err=>{if(err)closed()});
   });
 }
-type Owner={sender:WebContents,proc:ChildProcess,readonly busy:boolean,request:(args:string[])=>Promise<unknown>,requestTelemetry:()=>Promise<unknown>,stop:()=>void}
+type Owner={sender:WebContents,proc:ChildProcess,readonly busy:boolean,readonly hasMutating:boolean,request:(args:string[],options?:{opId?:string})=>Promise<unknown>,requestTelemetry:()=>Promise<unknown>,cancelOp:(opId:string)=>void,stop:()=>void}
 let owner:Owner|undefined
+const isReadOnlyOp=(args:string[],isTelemetry:boolean)=>isTelemetry||['gallery','save-review','viewer-photo'].includes(args[0]);
 export function openPersonalOwner(address:string,sender:WebContents,lost:()=>void){
   if(owner)throw Error('Camera busy');
   const proc=spawn(process.env.LUNA_PERSONAL_NODE||'node',[join(app.getAppPath(),'scripts/personal-import.mjs'),'file-owner',address],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});watchWorker(proc);
-  let pending:{reportProgress:boolean,isTelemetry:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void}|undefined;
-  let telemetryDone:Promise<void>|null=null;
-  let waitingUser=false;
-  const stop=()=>{if(owner!==session)return;owner=undefined;waitingUser=false;telemetryDone=null;sender.removeListener('destroyed',stop);pending?.reject(Error('Camera disconnected'));pending=undefined;if(proc.connected)proc.send({type:'stop'},()=>{})};
+  type PendingOp={opId?:string,reportProgress:boolean,isTelemetry:boolean,isReadOnly:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void};
+  type QueuedOp={args:string[],opId?:string,isReadOnly:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void};
+  let pending:PendingOp|undefined;
+  const queue:QueuedOp[]=[];
+  const stop=()=>{
+    if(owner!==session)return;
+    owner=undefined;
+    sender.removeListener('destroyed',stop);
+    const cur=pending;pending=undefined;
+    const waiters=queue.splice(0,queue.length);
+    cur?.reject(Error('Camera disconnected'));
+    for(const w of waiters)w.reject(Error('Camera disconnected'));
+    if(proc.connected)proc.send({type:'stop'},()=>{});
+  };
   const failed=()=>{if(owner===session){stop();lost()}};
-  const dispatch=(args:string[],isTelemetry:boolean)=>new Promise<unknown>((resolve,reject)=>{
-    pending={reportProgress:!isTelemetry&&!['save-review','camera-review','camera-delete-apply','camera-delete-check'].includes(args[0]),isTelemetry,resolve,reject};
-    proc.send({type:'operation',args},err=>{if(err)failed()});
-  });
+  const dispatch=(args:string[],isTelemetry:boolean,opId:string|undefined,resolve:(value:unknown)=>void,reject:(e:Error)=>void)=>{
+    const readOnly=isReadOnlyOp(args,isTelemetry);
+    pending={opId,reportProgress:!isTelemetry&&!['save-review','camera-review','camera-delete-apply','camera-delete-check'].includes(args[0]),isTelemetry,isReadOnly:readOnly,resolve,reject};
+    proc.send(opId?{type:'operation',opId,args}:{type:'operation',args},err=>{if(err)failed()});
+  };
+  const startNext=()=>{
+    if(owner!==session||pending||!queue.length)return;
+    const next=queue.shift()!;
+    dispatch(next.args,false,next.opId,next.resolve,next.reject);
+  };
   const session:Owner={
     proc,
     sender,
     stop,
-    get busy(){return Boolean((pending&&!pending.isTelemetry)||waitingUser)},
-    async request(args){
-      if(owner!==session)throw Error('Camera busy or disconnected');
-      if(pending?.isTelemetry&&telemetryDone&&!waitingUser){
-        waitingUser=true;
-        try{await telemetryDone}finally{waitingUser=false}
+    get busy(){return Boolean((pending&&!pending.isTelemetry)||queue.length>0)},
+    get hasMutating(){return Boolean((pending&&!pending.isReadOnly)||queue.some(q=>!q.isReadOnly))},
+    request(args,options){
+      if(owner!==session)return Promise.reject(Error('Camera busy or disconnected'));
+      const reqReadOnly=isReadOnlyOp(args,false);
+      if(session.hasMutating)return Promise.reject(Error(reqReadOnly?'Camera busy (transfer in progress)':'Camera busy or disconnected'));
+      const opId=options?.opId;
+      if(!pending&&queue.length===0){
+        return new Promise<unknown>((resolve,reject)=>dispatch(args,false,opId,resolve,reject));
       }
-      if(owner!==session||pending||waitingUser)throw Error('Camera busy or disconnected');
-      return dispatch(args,false);
+      return new Promise<unknown>((resolve,reject)=>{queue.push({args,opId,isReadOnly:reqReadOnly,resolve,reject})});
     },
     requestTelemetry(){
-      if(owner!==session||pending||waitingUser)return Promise.resolve(null);
-      const p=dispatch(['telemetry'],true);
-      const settled=p.then(()=>undefined,()=>undefined);
-      telemetryDone=settled;
-      void settled.then(()=>{if(telemetryDone===settled)telemetryDone=null});
-      return p;
+      if(owner!==session||pending||queue.length>0)return Promise.resolve(null);
+      return new Promise<unknown>((resolve,reject)=>dispatch(['telemetry'],true,undefined,resolve,reject));
+    },
+    cancelOp(opId){
+      if(!opId)return;
+      const idx=queue.findIndex(entry=>entry.opId===opId);
+      if(idx>=0){
+        const [entry]=queue.splice(idx,1);
+        entry.reject(Error('Review cancelled'));
+        return;
+      }
+      if(owner===session&&pending?.opId===opId&&proc.connected){
+        proc.send({type:'cancel-op',opId},()=>{});
+      }
     },
   };
   owner=session;sender.once('destroyed',stop);proc.once('error',failed);proc.once('exit',failed);proc.once('disconnect',failed);
@@ -92,14 +170,29 @@ export function openPersonalOwner(address:string,sender:WebContents,lost:()=>voi
       return;
     }
     if(msg?.type==='progress'&&pending?.reportProgress&&!sender.isDestroyed())sender.send('personal:progress',msg.value);
-    if(msg?.type==='done'&&pending){const op=pending;pending=undefined;if(msg.error)op.reject(Error(msg.error));else op.resolve(msg.result)}
+    if(msg?.type==='done'&&pending){
+      if(pending.opId&&msg.opId!==pending.opId)return;
+      const op=pending;pending=undefined;
+      startNext();
+      if(msg.error)op.reject(Error(msg.error));else op.resolve(msg.result);
+    }
   });return session;
 }
-function invoke(args:string[],sender?:WebContents){if(sender&&owner){if(sender!==owner.sender)throw Error('Camera busy');return owner.request(args)}return new Promise<unknown>((resolve,reject)=>{
-  const proc=spawn(process.env.LUNA_PERSONAL_NODE||'node',['--disable-warning=ExperimentalWarning',join(app.getAppPath(),'scripts/personal-import.mjs'),...args],{windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});if(sender)watchWorker(proc);let last:unknown,err='';
-  let pending='';proc.stdout!.setEncoding('utf8');proc.stdout!.on('data',chunk=>{pending+=chunk;let end;while((end=pending.indexOf('\n'))>=0){const line=pending.slice(0,end);pending=pending.slice(end+1);try{const event=JSON.parse(line);last=event;if(sender&&args[0]!=='save-review'&&!sender.isDestroyed())sender.send('personal:progress',event)}catch{err='Unexpected importer response'}}});
-  proc.stderr!.on('data',s=>{err=(err+s).slice(-2000)});proc.on('error',reject);proc.on('close',code=>code===0?resolve(last):reject(Error(err.trim()||'Import stopped')))
-})}
+function invoke(args:string[],sender?:WebContents,options?:{opId?:string,signal?:AbortSignal,onSpawn?:(proc:ChildProcess)=>void}){
+  if(sender&&owner){if(sender!==owner.sender)throw Error('Camera busy');return owner.request(args,{opId:options?.opId})}
+  if(options?.signal?.aborted)return Promise.reject(Error('Review cancelled'));
+  return new Promise<unknown>((resolve,reject)=>{
+    const proc=spawn(process.env.LUNA_PERSONAL_NODE||'node',['--disable-warning=ExperimentalWarning',join(app.getAppPath(),'scripts/personal-import.mjs'),...args],{windowsHide:true,stdio:['ignore','pipe','pipe','ipc']});
+    options?.onSpawn?.(proc);
+    if(sender)watchWorker(proc);let last:unknown,err='';
+    const onAbort=()=>{try{proc.kill()}catch{/* already exited */}};
+    options?.signal?.addEventListener('abort',onAbort,{once:true});
+    let pending='';proc.stdout!.setEncoding('utf8');proc.stdout!.on('data',chunk=>{pending+=chunk;let end;while((end=pending.indexOf('\n'))>=0){const line=pending.slice(0,end);pending=pending.slice(end+1);try{const event=JSON.parse(line);last=event;if(sender&&args[0]!=='save-review'&&!sender.isDestroyed())sender.send('personal:progress',event)}catch{err='Unexpected importer response'}}});
+    proc.stderr!.on('data',s=>{err=(err+s).slice(-2000)});
+    proc.on('error',e=>{options?.signal?.removeEventListener('abort',onAbort);reject(e)});
+    proc.on('close',code=>{options?.signal?.removeEventListener('abort',onAbort);if(options?.signal?.aborted)return reject(Error('Review cancelled'));code===0?resolve(last):reject(Error(err.trim()||'Import stopped'))});
+  });
+}
 export async function attachFavoriteProofs(root:string,files:{name:string,deleteIdentity?:string,favoriteFileStamp?:string,favoriteSource?:unknown}[]){
   for(const f of files)if(f.deleteIdentity)f.favoriteFileStamp=f.deleteIdentity;
   const profile=join(app.getPath('userData'),'importer');
@@ -170,6 +263,7 @@ export function registerPersonalSave(){
   setOrphanCleanupHook(runOrphanRestoreCleanup)
   const profile=join(app.getPath('userData'),'importer');
   busy=false;
+  activeTransfer=undefined;
   const trusted=(url:string)=>url.split('#')[0]===pathToFileURL(join(app.getAppPath(),'dist/index.html')).href;
   function checkSaveSender(e:IpcMainInvokeEvent){
     if(e.sender.isDestroyed()||e.senderFrame!==e.sender.mainFrame||!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
@@ -181,7 +275,18 @@ export function registerPersonalSave(){
   }
   type SaveRow={id:string,name:string,state:string,resumable?:boolean,restorable?:boolean,inRecycleBin?:boolean};
   type SaveSnapshot={token:string,expires:number,root:string,version:number,session:Owner|undefined,pin:string,rows:SaveRow[]};
+  type ActiveReview={seq:number,sender:WebContents,opId:string,cancel:()=>void,settled:Promise<void>};
   const batchReviews=new WeakMap<WebContents,SaveSnapshot>();
+  let reviewSeq=0;
+  let activeReview:ActiveReview|undefined;
+  async function cancelActiveReview(sender?:WebContents){
+    if(!sender||activeReview?.sender===sender)++reviewSeq;
+    while(activeReview&&(!sender||activeReview.sender===sender)){
+      const cur=activeReview;
+      cur.cancel();
+      await cur.settled;
+    }
+  }
   function currentCamera(sender:WebContents){
     if(owner?owner.sender!==sender:process.env.LUNA_PERSONAL_WIFI==='1')throw Error('Camera catalog unavailable');
     return owner;
@@ -190,6 +295,10 @@ export function registerPersonalSave(){
     checkSaveSender(e);
     if(version!==revision||session!==currentCamera(e.sender))throw Error('Camera selection changed. Review again.');
   }
+  ipcMain.handle('personal:cancelSaveReview',async e=>{
+    checkSaveSender(e);
+    await cancelActiveReview(e.sender);
+  });
   ipcMain.handle('personal:saveReview',async(e,ids:unknown)=>{
     checkSaveSender(e);
     if(busy)throw Error('Another save is active');
@@ -197,20 +306,59 @@ export function registerPersonalSave(){
     if(!Array.isArray(ids)||ids.length<2||new Set(ids).size!==ids.length)throw Error('Select current camera originals');
     const names=ids.map(id=>{const name=typeof id==='string'&&origins.get(id);if(!name)throw Error('Select current camera originals');return name});
     if(new Set(names.map(name=>name.toLowerCase())).size!==names.length)throw Error('Select distinct camera originals');
-    const version=revision,session=currentCamera(e.sender);busy=true;
+    const version=revision,session=currentCamera(e.sender);
+    const mySeq=++reviewSeq;
+    while(activeReview){
+      const cur=activeReview;
+      cur.cancel();
+      await cur.settled;
+    }
+    if(mySeq!==reviewSeq)throw Error('Review cancelled');
+    if(busy)throw Error('Another save is active');
+    checkBatchCamera(e,version,session);
+    const ctl=new AbortController(),opId=randomUUID();
+    let child:ChildProcess|undefined;
+    let resolveSettled!:()=>void;
+    const settled=new Promise<void>(r=>{resolveSettled=r});
+    const cancel=()=>{
+      if(!ctl.signal.aborted)ctl.abort(Error('Review cancelled'));
+      if(session)session.cancelOp(opId);
+      else if(child&&child.exitCode===null){try{child.kill()}catch{/* already exited */}}
+    };
+    activeReview={seq:mySeq,sender:e.sender,opId,cancel,settled};
     try{
-      const root=await saveRoot();checkBatchCamera(e,version,session);
-      const review=await invoke(['save-review',profile,'archive',root,'--current-camera',...names],e.sender) as {pin:string,rows:{name:string,state:string,resumable?:boolean,restorable?:boolean,inRecycleBin?:boolean}[]};
+      const root=await saveRoot();
+      if(ctl.signal.aborted||mySeq!==reviewSeq)throw Error('Review cancelled');
+      if(busy)throw Error('Another save is active');
+      checkBatchCamera(e,version,session);
+      const args=['save-review',profile,'archive',root,'--current-camera',...names];
+      const review=(session
+        ?await session.request(args,{opId})
+        :await invoke(args,e.sender,{opId,signal:ctl.signal,onSpawn:p=>{child=p}})) as {pin:string,rows:{name:string,state:string,resumable?:boolean,restorable?:boolean,inRecycleBin?:boolean}[]};
+      if(ctl.signal.aborted||mySeq!==reviewSeq)throw Error('Review cancelled');
+      if(busy)throw Error('Another save is active');
       if(root!==await saveRoot())throw Error('PC/NAS folder changed. Review again.');
+      if(ctl.signal.aborted||mySeq!==reviewSeq)throw Error('Review cancelled');
+      if(busy)throw Error('Another save is active');
       checkBatchCamera(e,version,session);
       if(typeof review?.pin!=='string'||!/^[a-f0-9]{64}$/.test(review.pin)||!Array.isArray(review.rows)||review.rows.length!==names.length||
           review.rows.some((row,i)=>row?.name!==names[i]||typeof row.state!=='string'))throw Error('Invalid Save review');
       const token=randomUUID(),rows=review.rows.map(({name,state,resumable,restorable,inRecycleBin},i)=>({id:ids[i] as string,name,state,...(resumable?{resumable:true}:{}),...(restorable?{restorable:true}:{}),...(inRecycleBin?{inRecycleBin:true}:{})}));
       const entry={token,expires:Date.now()+60000,root,version,session,pin:review.pin,rows};
-      batchReviews.set(e.sender,entry);
-      setTimeout(()=>{if(batchReviews.get(e.sender)===entry)batchReviews.delete(e.sender)},60000).unref();
+      if(!ctl.signal.aborted&&mySeq===reviewSeq&&!busy){
+        batchReviews.set(e.sender,entry);
+        setTimeout(()=>{if(batchReviews.get(e.sender)===entry)batchReviews.delete(e.sender)},60000).unref();
+      }else{
+        throw Error('Review cancelled');
+      }
       return {token,root,rows};
-    }finally{busy=false}
+    }catch(err){
+      if(ctl.signal.aborted||mySeq!==reviewSeq)throw Error('Review cancelled');
+      throw err;
+    }finally{
+      if(activeReview?.seq===mySeq)activeReview=undefined;
+      resolveSettled();
+    }
   });
   ipcMain.handle('personal:saveDecision',async(e,token:unknown,ids:unknown)=>{
     checkSaveSender(e);
@@ -222,7 +370,9 @@ export function registerPersonalSave(){
     const allowed=new Map(entry.rows.filter(row=>row.state==='Eligible'||row.resumable===true||row.restorable===true).map(row=>[row.id,row]));
     if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||!allowed.has(id)))throw Error('Invalid reviewed selection');
     if(busy)throw Error('Another save is active');busy=true;
+    const transfer=beginTransfer();
     try{
+      await cancelActiveReview();
       if(entry.root!==await saveRoot())throw Error('PC/NAS folder changed. Review again.');
       checkBatchCamera(e,entry.version,entry.session);
       const chosenRows=ids.map(id=>allowed.get(id)!);
@@ -230,12 +380,12 @@ export function registerPersonalSave(){
       const hasResumable=chosenRows.some(row=>row.resumable===true);
       const saveLrv=(await getSettings()).personalSaveLrv===true;
       await personalCacheBudget.enforceBudget().catch(()=>{});
-      const result=await invoke(['save-confirm',profile,'archive',entry.root,'--current-camera',...(saveLrv?['--save-lrv']:[]),...(hasResumable?['--resume-paused']:[]),entry.pin,JSON.stringify(chosen),...entry.rows.map(row=>row.name)],e.sender) as {stale?:boolean,name?:string,state?:string,results?:{name:string,state:string}[]};
+      const result=await runTrackedTransfer(e.sender,['save-confirm',profile,'archive',entry.root,'--current-camera',...(saveLrv?['--save-lrv']:[]),...(hasResumable?['--resume-paused']:[]),entry.pin,JSON.stringify(chosen),...entry.rows.map(row=>row.name)],transfer) as {stale?:boolean,name?:string,state?:string,results?:{name:string,state:string}[]};
       if(result?.stale)throw Error('Camera or archive changed. Review again.');
       const completed=new Map((result?.results??[result]).map(row=>[row.name,row]));
       if(completed.size!==chosen.length||chosen.some(name=>!completed.get(name)?.state))throw Error('Save outcome unavailable. Check Downloads.');
       return {results:entry.rows.flatMap(({name,state,resumable,restorable})=>state!=='Eligible'&&!resumable&&!restorable?[{name,state}]:completed.has(name)?[completed.get(name)!]:(resumable||restorable)?[{name,state}]:[])};
-    }finally{busy=false}
+    }finally{endTransfer(transfer);busy=false}
   });
   // AI Cut 44e672b, MIT, GlobalDownloadProgress.handleCancel guards repeat clicks.
   // Personal also pins the complete backend review, including excluded rows.
@@ -252,7 +402,8 @@ export function registerPersonalSave(){
     if(e.senderFrame!==e.sender.mainFrame||!trusted(e.senderFrame?.url||'')||!entry||entry.token!==token)throw Error('Review again.');
     restarts.delete(e.sender);if(confirm!==true)return;
     if(busy||entry.expires<Date.now())throw Error('Review again.');busy=true;
-    try{return await invoke(['restart-apply',profile,JSON.stringify(entry.review)],e.sender)}finally{busy=false}
+    const transfer=beginTransfer();
+    try{await cancelActiveReview();return await runTrackedTransfer(e.sender,['restart-apply',profile,JSON.stringify(entry.review)],transfer)}finally{endTransfer(transfer);busy=false}
   });
   type PartialRow={name?:string,path?:string,bytes?:number,root:string,state:string,pin?:string,token?:string,suggested:boolean};
   const partials=new WeakMap<WebContents,{id:string,expires:number,rows:PartialRow[]}>();
@@ -269,7 +420,7 @@ export function registerPersonalSave(){
     const row=Number.isSafeInteger(index)?entry.rows[index]:undefined;
     if(!row?.token||Date.now()>=entry.expires||!['recover','discard','cleanup'].includes(action)||action==='cleanup'&&!row.suggested)throw Error('Review again.');
     if(busy)throw Error('Another save is active');busy=true;
-    try{return await invoke(['partial-apply',profile,action,JSON.stringify(row)])}finally{busy=false}
+    try{await cancelActiveReview();return await invoke(['partial-apply',profile,action,JSON.stringify(row)])}finally{busy=false}
   });
   async function checkAll(ids:JobId[]){
     const {jobs}=await invoke(['queue-list',profile]) as {jobs:{id:JobId}[]};
@@ -299,7 +450,7 @@ export function registerPersonalSave(){
     if(entry.all)await checkAll(entry.review.items.map(i=>i.id));
     if(choice==='keep'){
       const queued=entry.review.items.filter(i=>i.eligible&&i.state==='Queued').map(i=>i.id);
-      if(queued.length)await invoke(['queue-action',profile,'pause',JSON.stringify(queued)]);
+      if(queued.length)await withTransferHold(()=>invoke(['queue-action',profile,'pause',JSON.stringify(queued)]));
       return;
     }
     if(choice!=='apply'||!entry.review.items.some(i=>i.eligible))throw Error('No eligible downloads');
@@ -312,12 +463,30 @@ export function registerPersonalSave(){
     if(owner!==session||origins.get(id)!==name)throw Error('Camera preview changed');
     if(typeof data==='string')return data;
     if(data&&typeof data==='object'&&data.streamed===true&&data.name===name){
-      const lease=beginFramePreview(e.sender);
+      const lease=beginPhotoPreview(e.sender);
       const opened=openCameraPreviewUrl(e.sender,`http://192.168.42.1/storage_internal/DCIM/Camera01/${name}`,name,lease,'image');
       return {source:opened.source,name,size:Number.isSafeInteger(data.size)?data.size:null,streamed:true as const};
     }
     throw Error('Camera preview changed');
   });
+  type InspectSummary={cameraTotal:number,newCount:number,alreadySavedCount:number,removedCount:number,queuedCount:number,attentionCount:number};
+  function parseInspectSummary(raw:unknown,catalogSize:number):InspectSummary|undefined{
+    if(!raw||typeof raw!=='object')return undefined;
+    const s=raw as Record<string,unknown>;
+    const keys=['cameraTotal','newCount','alreadySavedCount','removedCount','queuedCount','attentionCount'] as const;
+    if(keys.some(k=>typeof s[k]!=='number'||!Number.isSafeInteger(s[k])||(s[k] as number)<0))return undefined;
+    const out={
+      cameraTotal:s.cameraTotal as number,
+      newCount:s.newCount as number,
+      alreadySavedCount:s.alreadySavedCount as number,
+      removedCount:s.removedCount as number,
+      queuedCount:s.queuedCount as number,
+      attentionCount:s.attentionCount as number,
+    };
+    if(out.cameraTotal>catalogSize)return undefined;
+    if(out.newCount+out.alreadySavedCount+out.removedCount+out.queuedCount+out.attentionCount!==out.cameraTotal)return undefined;
+    return out;
+  }
   async function inspect(sender:WebContents){
     const version=revision, catalog=new Set(origins.values()),session=owner;
     if(process.env.LUNA_PERSONAL_WIFI==='1'){
@@ -328,15 +497,16 @@ export function registerPersonalSave(){
     }else if(!catalog.size)throw Error('Camera catalog unavailable');
     const root=(await getSettings()).personalGalleryFolder;
     if(!root||!isAbsolute(root))throw Error('Check the PC/NAS folder in Settings');
-    const result=await invoke(['inspect',profile,'archive',root,...catalog]) as {state:string,newNames:string[],restoreNames:string[],recycleBinNames?:string[]}|null;
+    const result=await invoke(['inspect',profile,'archive',root,'--summary',...catalog]) as {state:string,newNames:string[],restoreNames:string[],recycleBinNames?:string[],summary?:unknown}|null;
     if(result?.state!=='Ready'||!Array.isArray(result.newNames)||!Array.isArray(result.restoreNames))throw Error('History unavailable');
     const names=[...result.newNames,...result.restoreNames];
     if(names.some(name=>!catalog.has(name))||new Set(names).size!==names.length)throw Error('Invalid history response');
     const restoreSet=new Set(result.restoreNames);
     const recycleBinNames=Array.isArray(result.recycleBinNames)?result.recycleBinNames.filter(name=>typeof name==='string'&&restoreSet.has(name)):[];
+    const summary=parseInspectSummary(result.summary,catalog.size);
     const settings=await getSettings();
     if(version!==revision||session!==owner||settings.personalGalleryFolder!==root)throw Error('Camera or folder changed');
-    return {root,version,newNames:result.newNames,restoreNames:result.restoreNames,recycleBinNames,auto:settings.personalAutoNew===true};
+    return {root,version,newNames:result.newNames,restoreNames:result.restoreNames,recycleBinNames,...(summary?{summary}:{}),auto:settings.personalAutoNew===true};
   }
   ipcMain.handle('personal:locateReview',async(e,candidate:unknown)=>{
     checkSaveSender(e);
@@ -354,7 +524,17 @@ export function registerPersonalSave(){
     return result;
   });
   ipcMain.handle('personal:inspect',e=>{if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');return inspect(e.sender)});
-  type CameraDeleteSnapshot={token:string,expires:number,root:string,version:number,session:Owner,serial:string,marks:unknown[],selection:unknown,priorState:unknown};
+  function reportHasUnsaved(rows:unknown):boolean{
+    if(!Array.isArray(rows))return true;
+    for(const row of rows){
+      if(!row||typeof row!=='object')return true;
+      const r=row as {reasons?:unknown,verified?:unknown,archive?:{state?:unknown}};
+      if(Array.isArray(r.reasons)&&r.reasons.length>0)continue;
+      if(!(r.verified===true&&r.archive?.state==='Found'))return true;
+    }
+    return false;
+  }
+  type CameraDeleteSnapshot={token:string,expires:number,root:string,version:number,session:Owner,serial:string,marks:unknown[],selection:unknown,priorState:unknown,hasUnsaved:boolean};
   const cameraDeleteReviews=new WeakMap<WebContents,CameraDeleteSnapshot>();
   ipcMain.handle('personal:cameraReview',async(e,request)=>{
     if(e.senderFrame!==e.sender.mainFrame||!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
@@ -365,7 +545,8 @@ export function registerPersonalSave(){
       !['selected','except-favorites','synced'].includes(selection?.mode)||
       ![selection.visible,selection.selected,selection.unchecked].every(p=>Array.isArray(p)&&p.length<=20000&&p.every(isPath)))throw Error('Invalid camera review');
     const session=owner,version=revision,root=(await getSettings()).personalGalleryFolder;
-    if(session?.sender===e.sender&&!session.busy){
+    let unavailableReason:'camera-busy'|'camera-disconnected'|'camera-unavailable'=!session||session.sender!==e.sender?'camera-disconnected':(session.hasMutating?'camera-busy':'camera-unavailable');
+    if(session?.sender===e.sender&&!session.hasMutating){
       try{
         const live=await session.request(['camera-review',profile,root??'',String(version),JSON.stringify({marks,selection})]) as {
           report:{dryRun:boolean,queueChecked:boolean,root?:string,rows:unknown[],eligible:number,requestedEligible:number},
@@ -373,7 +554,7 @@ export function registerPersonalSave(){
         };
         if(version!==revision||session!==owner||(await getSettings()).personalGalleryFolder!==root)throw Error('Camera or PC/NAS folder changed. Review again.');
         if(live?.report&&live.report.dryRun===false&&live.report.requestedEligible>0&&typeof live.serial==='string'){
-          const token=randomUUID(),entry:CameraDeleteSnapshot={token,expires:Date.now()+60000,root:root??'',version,session,serial:live.serial,marks,selection,priorState:live.state};
+          const token=randomUUID(),entry:CameraDeleteSnapshot={token,expires:Date.now()+60000,root:root??'',version,session,serial:live.serial,marks,selection,priorState:live.state,hasUnsaved:reportHasUnsaved(live.report.rows)};
           cameraDeleteReviews.set(e.sender,entry);
           setTimeout(()=>{if(cameraDeleteReviews.get(e.sender)===entry)cameraDeleteReviews.delete(e.sender)},60000).unref();
           return {...live.report,token};
@@ -381,7 +562,7 @@ export function registerPersonalSave(){
         return live.report;
       }catch(err){
         if(err instanceof Error&&/Review again/.test(err.message))throw err;
-        /* Incomplete snapshot falls back to read-only dry-run below. */
+        unavailableReason=owner===session&&session.hasMutating?'camera-busy':(!owner||owner.sender!==e.sender?'camera-disconnected':'camera-unavailable');
       }
     }
     const report=await new Promise<unknown>((resolve,reject)=>{
@@ -393,28 +574,34 @@ export function registerPersonalSave(){
       child.stdin?.on('error',()=>{});
       child.stdin?.end(JSON.stringify({profile,root,serial:undefined,revision:version,inventory:undefined,marks,selection}));
     });
-    if(version!==revision||session!==owner||(await getSettings()).personalGalleryFolder!==root)throw Error('Camera or PC/NAS folder changed. Review again.');
-    return report;
+    if(version!==revision||(owner!==session&&owner?.sender===e.sender)||(await getSettings()).personalGalleryFolder!==root)throw Error('Camera or PC/NAS folder changed. Review again.');
+    const finalReason=!owner||owner.sender!==e.sender?'camera-disconnected':(owner.hasMutating?'camera-busy':unavailableReason);
+    return {...(report as Record<string,unknown>),unavailableReason:finalReason};
   });
-  ipcMain.handle('personal:cameraDeleteDecision',async(e,token:unknown,confirm:unknown)=>{
+  ipcMain.handle('personal:cameraDeleteDecision',async(e,token:unknown,confirm:unknown,options?:unknown)=>{
     checkSaveSender(e);
     const entry=cameraDeleteReviews.get(e.sender);
     cameraDeleteReviews.delete(e.sender);
     if(confirm!==true)return {state:'Cancelled'};
     if(!entry||typeof token!=='string'||entry.token!==token||Date.now()>=entry.expires)throw Error('Selection or copy status changed. Review again.');
+    if(entry.hasUnsaved){
+      const confirmUnsaved=Boolean(options&&typeof options==='object'&&(options as {confirmUnsaved?:unknown}).confirmUnsaved===true);
+      if(!confirmUnsaved)throw Error('Explicit confirmation required to delete unsaved camera files');
+    }
     if(busy)throw Error('Another camera operation is active');
-    const root=(await getSettings()).personalGalleryFolder??'';
-    if(entry.root!==root||entry.version!==revision||entry.session!==owner||owner.sender!==e.sender)throw Error('Camera or PC/NAS folder changed. Review again.');
     busy=true;
     try{
+      const root=(await getSettings()).personalGalleryFolder??'';
+      if(entry.root!==root||entry.version!==revision||entry.session!==owner||owner.sender!==e.sender)throw Error('Camera or PC/NAS folder changed. Review again.');
+      await cancelActiveReview();
       const result=await entry.session.request(['camera-delete-apply',profile,entry.root,String(entry.version+1),JSON.stringify({
         marks:entry.marks,selection:entry.selection,priorState:entry.priorState,
-      })]) as {state:string,report?:{dryRun:boolean,requestedEligible:number,[k:string]:unknown},stateSnapshot?:unknown,[k:string]:unknown};
+      })]) as {state:string,report?:{dryRun:boolean,requestedEligible:number,rows?:unknown,[k:string]:unknown},stateSnapshot?:unknown,[k:string]:unknown};
       if(result?.state==='Review again'&&result.report){
         let nextToken:string|undefined;
         if(result.report.dryRun===false&&result.report.requestedEligible>0&&result.stateSnapshot&&entry.session===owner){
           nextToken=randomUUID();
-          const refreshed:CameraDeleteSnapshot={...entry,token:nextToken,expires:Date.now()+60000,priorState:result.stateSnapshot};
+          const refreshed:CameraDeleteSnapshot={...entry,token:nextToken,expires:Date.now()+60000,priorState:result.stateSnapshot,hasUnsaved:reportHasUnsaved(result.report.rows)};
           cameraDeleteReviews.set(e.sender,refreshed);
           setTimeout(()=>{if(cameraDeleteReviews.get(e.sender)===refreshed)cameraDeleteReviews.delete(e.sender)},60000).unref();
         }
@@ -429,7 +616,7 @@ export function registerPersonalSave(){
     try{await access(join(profile,'camera-delete-journal.json'))}catch{return {found:false}}
     const id=typeof journalId==='string'&&journalId.trim()?journalId.trim():'';
     const root=(await getSettings()).personalGalleryFolder??'';
-    if(owner?.sender===e.sender&&!owner.busy){
+    if(owner?.sender===e.sender&&!owner.hasMutating){
       return owner.request(['camera-delete-check',profile,root,id]);
     }
     return invoke(['camera-delete-check-offline',profile,...(id?[id]:[])]);
@@ -443,7 +630,9 @@ export function registerPersonalSave(){
     if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
     if(!['new','restore','auto'].includes(kind)||!Array.isArray(selection)||!selection.length)throw Error('Invalid selection');
     if(busy)throw Error('Another save is active');busy=true;
+    const transfer=beginTransfer();
     try {
+      await cancelActiveReview();
       const current=await inspect(e.sender);
       if(current.version!==revision||current.version!==snapshot?.version||current.root!==snapshot?.root)throw Error('Camera or folder changed');
       if(kind==='auto'&&!current.auto)throw Error('Automatic download disabled');
@@ -451,8 +640,8 @@ export function registerPersonalSave(){
       if(selection.some(name=>!allowed.has(name)))throw Error('Selection changed. Reopen the list.');
       const saveLrv=(await getSettings()).personalSaveLrv===true;
       await personalCacheBudget.enforceBudget().catch(()=>{});
-      return await invoke([kind==='restore'?'restore':'new',profile,'archive',current.root,...(saveLrv?['--save-lrv']:[]),...new Set<string>(selection)],e.sender);
-    } finally {busy=false}
+      return await runTrackedTransfer(e.sender,[kind==='restore'?'restore':'new',profile,'archive',current.root,...(saveLrv?['--save-lrv']:[]),...new Set<string>(selection)],transfer);
+    } finally {endTransfer(transfer);busy=false}
   });
   ipcMain.handle('personal:jobs',async e=>{
     if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
@@ -466,18 +655,40 @@ export function registerPersonalSave(){
     if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
     return invoke(['queue-clear-finished',profile]);
   });
+  ipcMain.handle('personal:queueStopAfterCurrent',e=>{
+    if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
+    const cur=activeTransfer;
+    if(!cur)return;
+    cur.stopRequested=true;
+    if(cur.proc?.connected)cur.proc.send({type:'stop-after-current',opId:cur.opId},()=>{});
+  });
+  ipcMain.handle('personal:queueRunBatch',async(e,ids:unknown)=>{
+    if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
+    if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||!ids.every(validId))throw Error('Invalid queue selection');
+    if(busy)throw Error('Another save is active');busy=true;
+    const transfer=beginTransfer();
+    try{
+      await cancelActiveReview();
+      await personalCacheBudget.enforceBudget().catch(()=>{});
+      if(transfer.stopRequested)return {results:[]};
+      return await runTrackedTransfer(e.sender,['queue-run-batch',profile,JSON.stringify(ids)],transfer);
+    }finally{endTransfer(transfer);busy=false}
+  });
   ipcMain.handle('personal:queueAction',async(e,action,ids)=>{
     if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');
     if(!['pause','resume','run','pause-transfer','resume-transfer','recheck-space','retry'].includes(action)||!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||!ids.every(validId))throw Error('Invalid queue selection');
-    if(action==='pause'||action==='resume')return invoke(['queue-action',profile,action,JSON.stringify(ids)]);
+    if(action==='pause')return withTransferHold(()=>invoke(['queue-action',profile,action,JSON.stringify(ids)]));
+    if(action==='resume')return invoke(['queue-action',profile,action,JSON.stringify(ids)]);
     if(ids.length!==1)throw Error('Select one transfer');
     if(action==='recheck-space')return invoke(['queue-action',profile,action,JSON.stringify(ids)]);
     if(action==='pause-transfer')return pauseTransfer(ids[0]);
     if(busy)throw Error('Another save is active');busy=true;
+    const transfer=beginTransfer();
     try{
+      await cancelActiveReview();
       if(action==='run'||action==='resume-transfer'||action==='retry')await personalCacheBudget.enforceBudget().catch(()=>{});
-      return await invoke(['queue-action',profile,action,JSON.stringify(ids)],e.sender)
-    }finally{busy=false}
+      return await runTrackedTransfer(e.sender,['queue-action',profile,action,JSON.stringify(ids)],transfer);
+    }finally{endTransfer(transfer);busy=false}
   });
   ipcMain.handle('personal:save',async(e,selection:unknown)=>{
     checkSaveSender(e);
@@ -486,12 +697,14 @@ export function registerPersonalSave(){
     if(ids.length!==1)throw Error('Review the batch before saving.');
     const names=ids.map(id=>{const name=typeof id==='string'&&origins.get(id);if(!name)throw Error('Select a current camera original');return name});
     if(busy)throw Error('Another save is active');busy=true;
+    const transfer=beginTransfer();
     try {
+      await cancelActiveReview();
       const root=await saveRoot();
       if(ids.some((id,i)=>origins.get(id)!==names[i]))throw Error('Camera selection changed');
       const saveLrv=(await getSettings()).personalSaveLrv===true;
       await personalCacheBudget.enforceBudget().catch(()=>{});
-      return await invoke(['save',profile,'archive',root,...(saveLrv?['--save-lrv']:[]),...new Set(names)],e.sender);
-    } finally {busy=false}
+      return await runTrackedTransfer(e.sender,['save',profile,'archive',root,...(saveLrv?['--save-lrv']:[]),...new Set(names)],transfer);
+    } finally {endTransfer(transfer);busy=false}
   })
 }

@@ -53,7 +53,8 @@ export function verifyArchiveDigest(filePath,expectedBytes,expectedSha256,cached
 // Empirically proven v1.2.7 cascade (2026-12-12):
 // CODE_DELETE_FILES(12) on VID_*.mp4 in /storage_internal/DCIM/Camera01/ cascades
 // to its exact matching LRV_*.lrv and leaves all other files untouched.
-// All other file types (JPEG/DNG/LIV/sidecars/orphans) stay cascadeKnown=false.
+// Standalone IMG_*.jpg/.jpeg in /storage_internal/DCIM/Camera01/ have no companion
+// files; pairs (RAW/DNG, sidecars), LIV_*, and orphans stay cascadeKnown=false.
 function provenCascadePaths(filesInVolume,cascadeProven){
   const allowed=new Set();
   if(!cascadeProven)return allowed;
@@ -71,6 +72,13 @@ function provenCascadePaths(filesInVolume,cascadeProven){
     const lrvs=members.filter(m=>m.motion&&m.motion[1].toLowerCase()==='lrv'&&/^\.lrv$/i.test(m.ext));
     if(vids.length===1&&vids.length+lrvs.length===members.length&&lrvs.length<=1){
       for(const m of members)allowed.add(m.p);
+      continue;
+    }
+    if(members.length===1){
+      const [only]=members;
+      if(!only.motion&&/^img_[\w-]+$/i.test(only.name)&&/^\.jpe?g$/i.test(only.ext)){
+        allowed.add(only.p);
+      }
     }
   }
   return allowed;
@@ -114,6 +122,28 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
   const present=new Set(paths);
   const tags=presentOnly?new Map([...rawTags].filter(([p])=>present.has(p))):rawTags;
   if(!presentOnly)for(const p of tags.keys())if(!present.has(p))paths.push(p);
+  const rawUnchecked=new Set(selection.unchecked??[]);
+  const cascadedUnchecked=new Set(rawUnchecked);
+  for(const p of paths){
+    if(/\.lrv$/i.test(p)){
+      const parent=parentVidForLrv(p,present);
+      if(parent&&rawUnchecked.has(parent))cascadedUnchecked.add(p);
+    }
+  }
+  const visibleSet=new Set(selection.visible??[]);
+  const selectedSet=new Set(selection.selected??[]);
+  const targetSet=new Set();
+  for(const p of paths){
+    if(!present.has(p))continue;
+    const isReq=!cascadedUnchecked.has(p)&&(selection.mode==='selected'?visibleSet.has(p)&&selectedSet.has(p):tags.get(p)===false);
+    if(isReq){
+      targetSet.add(p);
+      if(/\.lrv$/i.test(p)){
+        const parent=parentVidForLrv(p,present);
+        if(parent)targetSet.add(parent);
+      }
+    }
+  }
   const volumes=Map.groupBy(paths,medium);
   let allJobs,queueChecked=true;
   try{allJobs=cameraReviewJobs(profile)}catch{queueChecked=false;allJobs=[]}
@@ -135,12 +165,23 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
       const compStmt=hasCompanionTable?db.prepare('SELECT name,source,bytes,sha256 FROM companion_receipts WHERE media=? AND original=?'):null;
       const verifiedGroups=[...Map.groupBy(jobs.filter(j=>j.root===route.root&&j.role==='archive'&&isInternalMedia(j.media)&&
         j.cameraSerial===serial&&j.state==='Verified'&&j.source===directory+j.name),j=>j.source)];
+      const targetKeyCounts=new Map();
+      for(const [,runs] of verifiedGroups){
+        if(runs.length!==1)continue;
+        const key=runs[0].name.normalize('NFKC').toLowerCase();
+        targetKeyCounts.set(key,(targetKeyCounts.get(key)??0)+1);
+      }
+      const scopedGroups=verifiedGroups.filter(([source])=>targetSet.has(source));
       let checked=0;
-      const total=verifiedGroups.length;
-      for(const [source,runs] of verifiedGroups){
+      const total=scopedGroups.length;
+      for(const [source,runs] of scopedGroups){
         const groupName=runs[0]?.name??posix.basename(source);
         try{
           if(runs.length!==1)continue;
+          if(targetKeyCounts.get(runs[0].name.normalize('NFKC').toLowerCase())!==1){
+            archive.copies.push({source,version:'',target:''});
+            continue;
+          }
           const [j]=runs,r=receipt.get('archive',j.media,source,j.name);
           if(!r||r.bytes!==j.bytes||r.bytes!==j.sourceBytes||r.sha256!==j.sha256||!/^[a-f0-9]{64}$/.test(r.sha256))continue;
           const live=probeMap[source];
@@ -181,7 +222,7 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
     const selected=selection.selected.filter(p=>medium(p)===volume);
     const cascadeSet=provenCascadePaths(files,cascadeProven&&volume==='storage_internal');
     const unchecked=paths.filter(p=>!tags.has(p)).filter(p=>!present.has(p)||/\.(mp4|jpe?g)$/i.test(p));
-    const volSelection={...selection,visible,selected,unchecked:[...new Set([...unchecked,...selection.unchecked.filter(p=>medium(p)===volume)])],
+    const volSelection={...selection,visible,selected,unchecked:[...new Set([...unchecked,...[...cascadedUnchecked].filter(p=>medium(p)===volume)])],
       ...(allowUnsavedManual&&selection.mode!=='synced'?{allowUnsavedManual:true}:{})};
     const scene={
       camera:serial||'unconfirmed',

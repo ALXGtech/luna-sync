@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.1 (2026-12-24) - Photo Culling Viewer, Standalone Photo Delete, Safe Unsaved Delete Confirm & Sync / Queue Fixes
+
+### Added
+- **Photo culling viewer mode:** opening photos in `Camera Gallery` or `PC/NAS Gallery` now switches the bottom dock to a clean photo bar (`Prev` / `Next`, `100% <-> 200%` zoom toggle, `Fullscreen`) without video timeline, volume, or speed controls. Double-click toggles `Fit (100%) <-> 200%` centered on the cursor, and mouse wheel zooms up to `600%` (`1x..6x`). Item switching stays unified on `Up` / `Down` for both photos and videos.
+- **Background 2-frame LRU photo prefetch:** sequentially preloads the next and previous camera photos in memory (using multi-slot preview leases) without blocking active transfers or delete checks, and cancels automatically on navigation, close, or transfer start.
+- **Safe standalone `IMG_*.jpg` deletion from camera:** single `IMG_*.jpg` / `IMG_*.jpeg` photos can now be deleted from the camera through the same review flow (including verified-copy `Delete synced` and unsaved confirmation). RAW `.dng`, `JPG + DNG` pairs, sidecar files, Live Photos (`LIV_*`), and active `Downloads` remain protected fail-closed.
+- **Inline unsaved-deletion confirmation checkbox:** manual `Delete from camera?` dialogs (`Camera Gallery`, viewer, and `Protected camera review`) now include a high-contrast confirmation checkbox whenever any selected item has no verified local copy, backed by server-side confirmation enforcement (`confirmUnsaved: true`). Verified copies remain one-click, and `Delete synced` remains verified-only.
+- **Clear `PC/NAS Gallery` sync summary when 0 new files remain:** displays `Checking camera for new files...` while inspecting, hides the inactive `Inspect New` button when nothing new is left, shows a plain breakdown (`All X camera files are already saved here. No new files.`), and adds a `Retry` button on errors plus automatic re-inspection once active transfers finish.
+
+### Fixed
+- **Removed forced `16:9` black pillarbox bars on photos:** `4:3` and portrait photos now fill the viewer stage natively instead of rendering inside a hardcoded `16:9` frame.
+- **EXIF metadata on large (`> 4 MB`) camera photos:** raised the HTTP Range photo header read to `256 KB` (`Range: bytes=0-262143`) and fixed metadata pane ordering so camera shooting settings display reliably on full-size camera JPEGs. Also removed misleading `paired LRV` text when deleting standalone photos.
+- **Gimbal fold/unfold regression and false `Camera offline` banner during batch downloads:** `Start queued (N)` / `Resume all (N)` and standalone `Retry` now keep a single TCP 6666 session alive across the whole batch instead of reconnecting on every file, preventing the gimbal from folding and unfolding between clips and suppressing false `Camera offline` notices while a transfer is running.
+- **`Pause all queued` and `Pause selected` reliability:** fixed race conditions against fast-finishing items, cleared all pending queued resumes and batch tails on pause, and cleared stale `Paused` badges cleanly.
+- **Scoped `Delete from camera?` verification:** camera deletion review now verifies only the selected items (plus paired `.lrv` files for videos) instead of re-checking every historical verified entry in `downloads.sqlite`.
+- **Fast O(1) `Inspect New` and `Save to PC/NAS` pre-checks + `Another save is active` fix:** stopped re-hashing multi-gigabyte saved archives with full SHA-256 during `Inspect New` and `Save to PC/NAS` review (keeping full SHA-256 verification for `Delete from camera` and single-file saves), decoupled read-only save review from the global transfer lock with tab-switch cancellation, and reset stale inspection state on errors.
+- **Honest busy / disconnected camera status in delete dialogs:** replaced raw offline dry-run error codes and duplicate `Needed by N downloads:` lines with a plain busy/disconnected message, a working `Retry` button, and clickable links to queued `Downloads` jobs.
+
 ## v1.1.0 (2026-12-23) - System-Wide Status & Storage Bar, Auto | PRO Dock, Focus Peaking, Webcam Parity & Unified Media Lists
 
 - **System-wide camera status bar across all 6 tabs:** live camera battery (with USB charging state and 15-20 s refresh), internal storage (`free / total GB` + fill bar), SD card state (`no SD` or capacity), unified File + Live status without breaking an active Webcam/Shooting session, and one-click Connect / Reconnect / Disconnect from any screen. Removed the duplicate battery badge from Shooting and Webcam.

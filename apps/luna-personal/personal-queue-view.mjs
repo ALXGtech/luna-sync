@@ -102,7 +102,7 @@ export function details(j,now=performance.now(),context){
       parts.push(`Could not retry (${context.retryFailedReason}) - remove this download`);
     }else if(missingOnCamera&&!missingReasonRe.test(reasonText)){
       parts.push('Original no longer on camera - remove this download');
-    }else if(context?.cameraAvailable===false&&['Blocked','Indeterminate','Queued','Transfer paused'].includes(j.state)){
+    }else if(context?.cameraAvailable===false&&!context?.activeTransfer&&['Blocked','Indeterminate','Queued','Transfer paused'].includes(j.state)){
       if(!/camera/i.test(reasonText))parts.push('Camera offline');
     }
   }

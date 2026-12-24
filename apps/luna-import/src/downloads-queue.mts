@@ -9,7 +9,7 @@ import {directory} from './source.mts';
 import {acquireArchiveLock} from './archive-lock.mts';
 import {archivePin} from './archive-identity.mts';
 import {checkWriterTarget,withArchiveWriter} from './archive-writer.mts';
-import {inspectNew} from './inspect-new.mts';
+import {inspectNew,type InspectNewOptions} from './inspect-new.mts';
 import {eligible} from './index.mts';
 import {verifyLocalClaim} from './downloads-reconcile.mts';
 import {verificationRetry} from './verification-retry.mts';
@@ -150,13 +150,13 @@ export const finishRun=queueMutation(function(profile:string,id:number,token:str
   }finally{db.close()}
 });
 type Request={archive:string,media:string,catalog:unknown,selected?:{name:string,version:string}[]};
-async function scan(profile:string,r:Request){
-  const s=await inspectNew(r.catalog,r.media,profile,r.archive);
+async function scan(profile:string,r:Request,options?:InspectNewOptions){
+  const s=await inspectNew(r.catalog,r.media,profile,r.archive,false,options);
   if(!('root' in s)||!s.root)throw Error(s.state);
   return s;
 }
-export async function inspectQueue(profile:string,r:Request){
-  const s=await scan(profile,r);
+export async function inspectQueue(profile:string,r:Request,options?:InspectNewOptions){
+  const s=await scan(profile,r,options);
   const jobs=new Map(listJobs(profile).filter(j=>j.state!=='Verified'&&String(j.root).toLowerCase()===s.root.toLowerCase()).map(j=>[j.targetKey,j]));
   const rows=s.rows.map(row=>{
     const job=jobs.get(key(row.name));
@@ -189,8 +189,8 @@ export async function enqueue(profile:string,r:Request,intent:'New'|'Restore'='N
 async function reserve(profile:string,r:Request,intent:'New'|'Restore',camera?:CameraPin){
   if(!camera&&/-internal$/.test(r.media))throw Error('Use explicit camera enqueue');
   const pin=archivePin(profile,r.archive);
-  const s=await scan(profile,r);
   if(!Array.isArray(r.selected)||!r.selected.length)throw Error('Explicit selection required');
+  const s=await scan(profile,r,{focusNames:new Set(r.selected.map(p=>p?.name).filter((n):n is string=>typeof n==='string'))});
   const picks=r.selected.map(p=>{
     if(!camera&&(!p||!eligible(p.name)))throw Error('Ineligible fixture selection');
     const row=s.rows.find(row=>row.name===p?.name&&row.state===(intent==='New'?'New':'Previously removed'));

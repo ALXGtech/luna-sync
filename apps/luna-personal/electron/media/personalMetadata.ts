@@ -242,7 +242,7 @@ export async function localTrailer(local: string) {
   }
 }
 
-const PHOTO_HEAD_BYTES = 128 * 1024
+const PHOTO_HEAD_BYTES = 256 * 1024
 
 export async function cameraPhotoMetadataFromUrl(url: string, initialSize: number | null) {
   const controller = new AbortController()
