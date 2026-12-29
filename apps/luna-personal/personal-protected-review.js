@@ -71,10 +71,23 @@ function createUnsavedConfirmControl(onToggle){
     requiresConfirm(){return !wrap.hidden},
   };
 }
+function escapeRegExp(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}
+function isProxyLrvPath(p){
+  return typeof p==='string'&&/(^|\/)lrv_[^/]+\.lrv$/i.test(p);
+}
+function isPairedDisposableLrv(row,eligibleRows){
+  if(!row||typeof row!=='object'||typeof row.path!=='string')return false;
+  const m=/^(.+\/)lrv_([^/]+)\.lrv$/i.exec(row.path);
+  if(!m)return false;
+  const dir=m[1],stem=m[2];
+  const vidNameRe=new RegExp(`^vid_${escapeRegExp(stem)}\\.mp4$`,'i');
+  return eligibleRows.some(other=>other&&typeof other==='object'&&other!==row&&
+    typeof other.path==='string'&&other.path.startsWith(dir)&&vidNameRe.test(other.path.slice(dir.length)));
+}
 function unsavedCounts(report){
   const eligibleRows=(report.rows??[]).filter(r=>!r.reasons?.length);
   const reqEligible=eligibleRows.filter(r=>r.requested&&!/\.lrv$/i.test(r.path));
-  const unsavedAny=eligibleRows.filter(r=>!archiveVerified(r)).length;
+  const unsavedAny=eligibleRows.filter(r=>!isPairedDisposableLrv(r,eligibleRows)&&!archiveVerified(r)).length;
   const unsavedReq=reqEligible.filter(r=>!archiveVerified(r)).length;
   const unsavedCount=unsavedAny>0?(unsavedReq||unsavedAny):0;
   const verifiedCount=reqEligible.filter(r=>archiveVerified(r)).length;
@@ -145,7 +158,9 @@ function archiveLabel(row){
   const state=row.archive?.state??'Not checked';
   if(archiveVerified(row))return 'Found (verified)';
   if(state==='Found')return row.verified===false?'Found (unverified)':'Found';
-  if(state==='Not checked'&&row.archive?.reason==='No proven copy mapping')return 'Not checked (not saved to PC/NAS)';
+  if(state==='Not checked'&&row.archive?.reason==='No proven copy mapping'){
+    return isProxyLrvPath(row.path)?'Camera preview proxy (deleted with video)':'Not checked (not saved to PC/NAS)';
+  }
   return state;
 }
 function rowNameFromPath(p){
@@ -160,7 +175,7 @@ function fileMetaProps(file,fallbackName){
 }
 function buildRowNoteNodes(row,openDownload,onJump,prefix='',unavailableReason=null){
   const frag=document.createDocumentFragment();
-  const suffix=!row.requested&&/\.lrv$/i.test(row.path)?' (paired LRV cascade on v1.2.7)':'';
+  const suffix=isProxyLrvPath(row.path)?' (paired LRV cascade on v1.2.7)':'';
   if(unavailableReason){
     frag.append(`${prefix}${suffix}${prefix?'; ':''}Archive copy: Not checked (${unavailableShortLabel(unavailableReason)})`);
     appendDownloadLinks(frag,row.downloads,openDownload,onJump);
@@ -269,7 +284,7 @@ export function bindCameraClipDelete(action,getFile,viewer,signal,openDownload,o
         activeToken=report.token;
         const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
         const n=eligibleRows.length;
-        const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
+        const hasCascade=eligibleRows.some(r=>isProxyLrvPath(r.path));
         const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
         yes.disabled=needsConfirm;
         yes.textContent=needsConfirm?'Delete unsaved clip from camera':'Delete from camera';
@@ -417,7 +432,7 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         activeToken=report.token;
         const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
         const nReq=report.requestedEligible,nTot=report.eligible;
-        const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
+        const hasCascade=eligibleRows.some(r=>isProxyLrvPath(r.path));
         const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
         yes.disabled=needsConfirm;
         if(needsConfirm){
@@ -658,7 +673,7 @@ export function bindProtectedReview(trigger,rows,openPreview,refreshFilters,sele
         retryBtn.hidden=true;
         activeToken=report.token;
         const {unsavedCount,verifiedCount,eligibleRows}=unsavedCounts(report);
-        const hasCascade=eligibleRows.some(r=>!r.requested&&/\.lrv$/i.test(r.path));
+        const hasCascade=eligibleRows.some(r=>isProxyLrvPath(r.path));
         const needsConfirm=unsavedGate.configure({unsavedCount,verifiedCount});
         yes.disabled=needsConfirm;
         summaryEl.textContent=(prefixMessage?prefixMessage+' ':'')+(needsConfirm

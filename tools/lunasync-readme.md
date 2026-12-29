@@ -1,4 +1,4 @@
-# Luna Sync v1.1.1 by ALXGtech (Windows 10/11 Portable)
+# Luna Sync v1.1.2 by ALXGtech (Windows 10/11 Portable)
 
 Windows desktop app for the Insta360 Luna Ultra (tested on firmware `v1.2.7`):
 - System-wide camera status bar on every tab with live battery, internal storage (`free / total GB`), SD card state (`no SD` or capacity), and one-click Connect / Reconnect

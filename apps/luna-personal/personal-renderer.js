@@ -186,6 +186,13 @@ function startFileSession(manual=false){
       const items=await (manual?window.personal.connect(id):window.personal?.connect?window.personal.wifiStartup(id):null);
       if(startupRead!==read||items==null)return null;
       retainGallery(id);rememberCamera(items);return items;
+    }catch(err){
+      if(manual&&startupRead===read){
+        hadConnectionDrop=true;
+        message.textContent=(err instanceof Error?err.message:String(err)).replace(/^Error invoking remote method '[^']+': Error: /,'');
+        repaintGlobalStrip();
+      }
+      throw err;
     }finally{if(startupRead===read){startupRead=undefined;repaintGlobalStrip()}}
   })();
   // The initial view may be local, or may leave before the operation settles.
@@ -229,7 +236,7 @@ window.addEventListener('pagehide',()=>{
 });
 let pageToken = 0, previewToken = 0, origin, objectUrl;
 let cameraAvailable=false;
-$('header small').textContent='Luna Sync v1.1.1 · by ALXGtech';
+$('header small').textContent='Luna Sync v1.1.2 · by ALXGtech';
 function button(text, action, parent) {
   const b = document.createElement('button'); b.textContent = text; b.onclick = action; parent.append(b); return b;
 }

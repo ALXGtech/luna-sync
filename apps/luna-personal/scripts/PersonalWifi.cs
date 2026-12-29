@@ -40,7 +40,7 @@ internal static class PersonalWifi {
             int state;
             try { state = n==4 ? Marshal.ReadInt32(p) : -1; }
             finally { WlanFreeMemory(p); }
-            if(state==0 || state==1 || state==5 || state==6 || state==7) return false;
+            if(state==0 || state==1 || state==3 || state==5 || state==6 || state==7) return false;
             if(state!=4) throw new InvalidOperationException("Camera adapter is not disconnected. Retry when ready.");
             var c=new Connection { profile=profile,bss=1 };
             WindowsCameraNetworks.Check(WlanConnect(h,ref id,ref c,IntPtr.Zero));

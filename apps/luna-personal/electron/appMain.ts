@@ -527,7 +527,7 @@ function registerIpc(): void {
   },()=>{catalogRequest=sizes.reset();indexOriginals([]);indexFrameCamera([])},()=>{
     const st=getPersonalLiveStatus()
     return st.state==='starting'||st.state==='streaming'||st.state==='stalled'||st.webcamActive||st.shootingActive
-  })
+  },(event,detail)=>{logMainWarn('[PersonalWifi] '+event,detail??{})})
 
   ipcMain.handle('luna:deleteCameraFiles', () => {
     throw new Error('Camera deletion is disabled. Personal only supports a dry-run review.')

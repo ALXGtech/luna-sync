@@ -60,8 +60,12 @@ async function runTrackedTransfer(sender:WebContents|undefined,args:string[],tra
     }
   };
   if(sender&&owner&&sender===owner.sender){
-    bindProc(owner.proc);
-    return invoke(args,sender,{opId:transfer.opId});
+    const unbindProc=owner.whenProc(bindProc);
+    try{
+      return await invoke(args,sender,{opId:transfer.opId});
+    }finally{
+      unbindProc();
+    }
   }
   return invoke(args,sender,{
     opId:transfer.opId,
@@ -91,41 +95,139 @@ function pauseTransfer(id:JobId){
     proc.send({type:'pause',id,token},err=>{if(err)closed()});
   });
 }
-type Owner={sender:WebContents,proc:ChildProcess,readonly busy:boolean,readonly hasMutating:boolean,request:(args:string[],options?:{opId?:string})=>Promise<unknown>,requestTelemetry:()=>Promise<unknown>,cancelOp:(opId:string)=>void,stop:()=>void}
+const escapeRegExp=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+export function isPairedDisposableLrv(row:unknown,eligibleRows:readonly unknown[]):boolean{
+  if(!row||typeof row!=='object')return false
+  const p=(row as {path?:unknown}).path
+  if(typeof p!=='string')return false
+  const m=/^(.+\/)lrv_([^/]+)\.lrv$/i.exec(p)
+  if(!m)return false
+  const dir=m[1],stem=m[2]
+  const vidNameRe=new RegExp(`^vid_${escapeRegExp(stem)}\\.mp4$`,'i')
+  return eligibleRows.some(other=>{
+    if(!other||typeof other!=='object'||other===row)return false
+    const op=(other as {path?:unknown}).path
+    return typeof op==='string'&&op.startsWith(dir)&&vidNameRe.test(op.slice(dir.length))
+  })
+}
+type Owner={sender:WebContents,readonly proc:ChildProcess|undefined,whenProc:(fn:(proc:ChildProcess)=>void)=>()=>void,readonly busy:boolean,readonly hasMutating:boolean,request:(args:string[],options?:{opId?:string})=>Promise<unknown>,requestTelemetry:()=>Promise<unknown>,cancelOp:(opId:string)=>void,stop:()=>void}
 let owner:Owner|undefined
+let priorOwnerExit:Promise<void>|null=null
 const isReadOnlyOp=(args:string[],isTelemetry:boolean)=>isTelemetry||['gallery','save-review','viewer-photo'].includes(args[0]);
 export function openPersonalOwner(address:string,sender:WebContents,lost:()=>void){
   if(owner)throw Error('Camera busy');
-  const proc=spawn(process.env.LUNA_PERSONAL_NODE||'node',[join(app.getAppPath(),'scripts/personal-import.mjs'),'file-owner',address],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});watchWorker(proc);
   type PendingOp={opId?:string,reportProgress:boolean,isTelemetry:boolean,isReadOnly:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void};
   type QueuedOp={args:string[],opId?:string,isReadOnly:boolean,resolve:(value:unknown)=>void,reject:(e:Error)=>void};
+  let proc:ChildProcess|undefined;
+  let exited=false;
+  const exitWaiters:(()=>void)[]=[];
+  const procWaiters:((p:ChildProcess)=>void)[]=[];
   let pending:PendingOp|undefined;
   const queue:QueuedOp[]=[];
+  const markExited=()=>{
+    if(exited)return;
+    exited=true;
+    const waiters=exitWaiters.splice(0,exitWaiters.length);
+    for(const resolve of waiters)resolve();
+  };
   const stop=()=>{
     if(owner!==session)return;
     owner=undefined;
     sender.removeListener('destroyed',stop);
+    procWaiters.length=0;
     const cur=pending;pending=undefined;
     const waiters=queue.splice(0,queue.length);
+    if(proc&&!exited){
+      const target=proc;
+      let killTimer:ReturnType<typeof setTimeout>|undefined;
+      let capTimer:ReturnType<typeof setTimeout>|undefined;
+      const waitExit=new Promise<void>(resolve=>{
+        const finish=()=>{
+          if(killTimer)clearTimeout(killTimer);
+          if(capTimer)clearTimeout(capTimer);
+          if(priorOwnerExit===waitExit)priorOwnerExit=null;
+          resolve();
+        };
+        exitWaiters.push(finish);
+        killTimer=setTimeout(()=>{
+          try{(target as unknown as {kill?:()=>void}).kill?.()}catch{/* already exited */}
+          capTimer=setTimeout(()=>{
+            markExited();
+            finish();
+          },300);
+          capTimer.unref?.();
+        },1500);
+        killTimer.unref?.();
+      });
+      priorOwnerExit=waitExit;
+    }
     cur?.reject(Error('Camera disconnected'));
     for(const w of waiters)w.reject(Error('Camera disconnected'));
-    if(proc.connected)proc.send({type:'stop'},()=>{});
+    if(proc?.connected)proc.send({type:'stop'},()=>{});
   };
   const failed=()=>{if(owner===session){stop();lost()}};
   const dispatch=(args:string[],isTelemetry:boolean,opId:string|undefined,resolve:(value:unknown)=>void,reject:(e:Error)=>void)=>{
     const readOnly=isReadOnlyOp(args,isTelemetry);
     pending={opId,reportProgress:!isTelemetry&&!['save-review','camera-review','camera-delete-apply','camera-delete-check'].includes(args[0]),isTelemetry,isReadOnly:readOnly,resolve,reject};
-    proc.send(opId?{type:'operation',opId,args}:{type:'operation',args},err=>{if(err)failed()});
+    proc!.send(opId?{type:'operation',opId,args}:{type:'operation',args},err=>{if(err)failed()});
   };
   const startNext=()=>{
-    if(owner!==session||pending||!queue.length)return;
+    if(owner!==session||!proc||pending||!queue.length)return;
     const next=queue.shift()!;
     dispatch(next.args,false,next.opId,next.resolve,next.reject);
   };
+  const spawnProc=()=>{
+    if(owner!==session||proc)return;
+    const child=spawn(process.env.LUNA_PERSONAL_NODE||'node',[join(app.getAppPath(),'scripts/personal-import.mjs'),'file-owner',address],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
+    proc=child;
+    watchWorker(child);
+    child.once('exit',markExited);
+    child.once('close',markExited);
+    child.once('error',markExited);
+    child.once('error',failed);
+    child.once('exit',failed);
+    child.once('disconnect',failed);
+    child.on('message',(msg:any)=>{if(owner!==session)return;
+      if(msg?.type==='lost'){failed();return}
+      if(msg?.type==='telemetry'&&typeof msg.battery==='string'&&!sender.isDestroyed()){
+        try{
+          const info=cameraTelemetryInfo(Buffer.from(msg.battery,'hex'));
+          if(info.camera||info.remote||info.storage)sender.send('personal:telemetry',{...info,observedAt:Date.now()});
+        }catch{/* Optional sample. */}
+        return;
+      }
+      if(msg?.type==='camera-delete-progress'&&!sender.isDestroyed()){
+        sender.send('personal:cameraDeleteProgress',{phase:msg.phase,done:msg.done,total:msg.total,name:msg.name});
+        return;
+      }
+      if(msg?.type==='progress'&&pending?.reportProgress&&!sender.isDestroyed())sender.send('personal:progress',msg.value);
+      if(msg?.type==='done'&&pending){
+        if(pending.opId&&msg.opId!==pending.opId)return;
+        const op=pending;pending=undefined;
+        startNext();
+        if(msg.error)op.reject(Error(msg.error));else op.resolve(msg.result);
+      }
+    });
+    const listeners=procWaiters.splice(0,procWaiters.length);
+    for(const fn of listeners){
+      if(owner!==session)break;
+      fn(child);
+    }
+    startNext();
+  };
   const session:Owner={
-    proc,
+    get proc(){return proc},
     sender,
     stop,
+    whenProc(fn){
+      if(owner!==session)return ()=>{};
+      if(proc){fn(proc);return ()=>{}}
+      procWaiters.push(fn);
+      return ()=>{
+        const idx=procWaiters.indexOf(fn);
+        if(idx>=0)procWaiters.splice(idx,1);
+      };
+    },
     get busy(){return Boolean((pending&&!pending.isTelemetry)||queue.length>0)},
     get hasMutating(){return Boolean((pending&&!pending.isReadOnly)||queue.some(q=>!q.isReadOnly))},
     request(args,options){
@@ -133,13 +235,13 @@ export function openPersonalOwner(address:string,sender:WebContents,lost:()=>voi
       const reqReadOnly=isReadOnlyOp(args,false);
       if(session.hasMutating)return Promise.reject(Error(reqReadOnly?'Camera busy (transfer in progress)':'Camera busy or disconnected'));
       const opId=options?.opId;
-      if(!pending&&queue.length===0){
+      if(proc&&!pending&&queue.length===0){
         return new Promise<unknown>((resolve,reject)=>dispatch(args,false,opId,resolve,reject));
       }
       return new Promise<unknown>((resolve,reject)=>{queue.push({args,opId,isReadOnly:reqReadOnly,resolve,reject})});
     },
     requestTelemetry(){
-      if(owner!==session||pending||queue.length>0)return Promise.resolve(null);
+      if(owner!==session||!proc||pending||queue.length>0)return Promise.resolve(null);
       return new Promise<unknown>((resolve,reject)=>dispatch(['telemetry'],true,undefined,resolve,reject));
     },
     cancelOp(opId){
@@ -150,33 +252,22 @@ export function openPersonalOwner(address:string,sender:WebContents,lost:()=>voi
         entry.reject(Error('Review cancelled'));
         return;
       }
-      if(owner===session&&pending?.opId===opId&&proc.connected){
+      if(owner===session&&pending?.opId===opId&&proc?.connected){
         proc.send({type:'cancel-op',opId},()=>{});
       }
     },
   };
-  owner=session;sender.once('destroyed',stop);proc.once('error',failed);proc.once('exit',failed);proc.once('disconnect',failed);
-  proc.on('message',(msg:any)=>{if(owner!==session)return;
-    if(msg?.type==='lost'){failed();return}
-    if(msg?.type==='telemetry'&&typeof msg.battery==='string'&&!sender.isDestroyed()){
-      try{
-        const info=cameraTelemetryInfo(Buffer.from(msg.battery,'hex'));
-        if(info.camera||info.remote||info.storage)sender.send('personal:telemetry',{...info,observedAt:Date.now()});
-      }catch{/* Optional sample. */}
-      return;
-    }
-    if(msg?.type==='camera-delete-progress'&&!sender.isDestroyed()){
-      sender.send('personal:cameraDeleteProgress',{phase:msg.phase,done:msg.done,total:msg.total,name:msg.name});
-      return;
-    }
-    if(msg?.type==='progress'&&pending?.reportProgress&&!sender.isDestroyed())sender.send('personal:progress',msg.value);
-    if(msg?.type==='done'&&pending){
-      if(pending.opId&&msg.opId!==pending.opId)return;
-      const op=pending;pending=undefined;
-      startNext();
-      if(msg.error)op.reject(Error(msg.error));else op.resolve(msg.result);
-    }
-  });return session;
+  owner=session;
+  sender.once('destroyed',stop);
+  if(priorOwnerExit===null){
+    spawnProc();
+  }else{
+    void priorOwnerExit.then(()=>{
+      if(owner!==session)return;
+      spawnProc();
+    });
+  }
+  return session;
 }
 function invoke(args:string[],sender?:WebContents,options?:{opId?:string,signal?:AbortSignal,onSpawn?:(proc:ChildProcess)=>void}){
   if(sender&&owner){if(sender!==owner.sender)throw Error('Camera busy');return owner.request(args,{opId:options?.opId})}
@@ -525,14 +616,10 @@ export function registerPersonalSave(){
   });
   ipcMain.handle('personal:inspect',e=>{if(!trusted(e.senderFrame?.url||''))throw Error('Unexpected window');return inspect(e.sender)});
   function reportHasUnsaved(rows:unknown):boolean{
-    if(!Array.isArray(rows))return true;
-    for(const row of rows){
-      if(!row||typeof row!=='object')return true;
-      const r=row as {reasons?:unknown,verified?:unknown,archive?:{state?:unknown}};
-      if(Array.isArray(r.reasons)&&r.reasons.length>0)continue;
-      if(!(r.verified===true&&r.archive?.state==='Found'))return true;
-    }
-    return false;
+    if(!Array.isArray(rows)||rows.some(r=>!r||typeof r!=='object'))return true;
+    const eligibleRows=(rows as {reasons?:unknown,verified?:unknown,archive?:{state?:unknown},path?:unknown}[])
+      .filter(r=>!(Array.isArray(r.reasons)&&r.reasons.length>0));
+    return eligibleRows.some(r=>!isPairedDisposableLrv(r,eligibleRows)&&!(r.verified===true&&r.archive?.state==='Found'));
   }
   type CameraDeleteSnapshot={token:string,expires:number,root:string,version:number,session:Owner,serial:string,marks:unknown[],selection:unknown,priorState:unknown,hasUnsaved:boolean};
   const cameraDeleteReviews=new WeakMap<WebContents,CameraDeleteSnapshot>();

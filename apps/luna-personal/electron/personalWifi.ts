@@ -19,7 +19,7 @@ export function stopPersonalFileLeaseForLive():void{releaseLeaseForLive?.()}
 export async function resolvePersonalLiveLocalAddress():Promise<string|undefined>{
   return resolveRouteForLive?resolveRouteForLive():undefined
 }
-export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promise<void>,signal:AbortSignal,paths:()=>Promise<unknown>)=>Promise<T>,invalidate:()=>void,isLiveActive?:()=>boolean) {
+export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promise<void>,signal:AbortSignal,paths:()=>Promise<unknown>)=>Promise<T>,invalidate:()=>void,isLiveActive?:()=>boolean,onLog?:(event:string,detail?:Record<string,unknown>)=>void) {
   const root=app.getAppPath(), page=pathToFileURL(join(root,'dist/index.html')).href
   type Adapter={adapter:string,label:string,profiles:string[],problem:string|null,connectedProfile:string|null,ssid:string|null}
   const guard=(e:IpcMainInvokeEvent)=>{if(process.platform!=='win32'||process.env.LUNA_PERSONAL_WIFI!=='1'||e.senderFrame!==e.sender.mainFrame||e.senderFrame.url.split('#')[0]!==page)throw Error('Personal launch required.')}
@@ -67,7 +67,7 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
       if(!row)throw Error('Adapter or profile unavailable. Refresh Wi-Fi profiles.')
       if(b.requireRoute===true&&(row.connectedProfile!==b.profile||(row.ssid||row.connectedProfile)!==b.ssid))throw Error('Camera network changed. Check again.')
       await saveSettings(bindingPatch(await getSettings(),{adapter:b.adapter,profile:b.profile}))
-      if(lease&&(lease.binding?.adapter!==b.adapter||lease.binding?.profile!==b.profile))lose()
+      if(lease&&(lease.binding?.adapter!==b.adapter||lease.binding?.profile!==b.profile))lose('binding-changed')
     }finally{saving=false}
   })
   const routes=new WeakMap<AbortSignal,{binding?:Binding,address:string}>()
@@ -75,15 +75,63 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
   let activeTelemetryTimer:ReturnType<typeof setInterval>|undefined
   const stopTelemetry=()=>{if(activeTelemetryTimer){clearInterval(activeTelemetryTimer);activeTelemetryTimer=undefined}}
   const close=()=>{stopTelemetry();owned?.stop();owned=undefined;invalidate()}
-  function lose(){
+  function lose(reason='unknown'){
+    onLog?.('lose',{reason,hadLease:Boolean(lease),leaseLost:Boolean(lease?.lost),hasActive:Boolean(active)})
     close();if(lease&&!lease.lost){lease.lost=true;if(!lease.sender.isDestroyed())lease.sender.send('personal:galleryLost',lease.id)}
     active?.controller.abort()
   }
+  const isTransientConnectError=(err:unknown)=>{
+    const msg=err instanceof Error?err.message:String(err)
+    if(/Camera network changed|Camera adapter changed|Different camera detected|Connection cancelled|status-\d+/i.test(msg))return false
+    return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|session-closed|catalog-timeout|Camera did not respond|Camera disconnected/i.test(msg)
+  }
+  const abortableDelay=(ms:number,signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+    if(signal.aborted){reject(signal.reason??Error('Connection cancelled'));return}
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',onAbort);resolve()},ms)
+    const onAbort=()=>{clearTimeout(timer);reject(signal.reason??Error('Connection cancelled'))}
+    signal.addEventListener('abort',onAbort,{once:true})
+  })
   const read=async(address:string,verify:()=>Promise<void>,signal:AbortSignal)=>{
-    await verify();signal.throwIfAborted();if(!active||active.controller.signal!==signal)throw Error('Connection cancelled')
-    if(!owned){ownerAddress=address;owned=openPersonalOwner(address,active.sender,lose)}
-    if(ownerAddress!==address)throw Error('Camera route changed');const session=owned
-    return catalog(address,verify,signal,()=>session.request(['gallery']))
+    const backoffs=[600,1200]
+    let lastError:unknown
+    for(let attempt=0;attempt<=backoffs.length;attempt++){
+      await verify();signal.throwIfAborted();if(!active||active.controller.signal!==signal)throw Error('Connection cancelled')
+      let established=false
+      let stoppedAttempt=false
+      let attemptSession:ReturnType<typeof openPersonalOwner>|undefined
+      const stopAttempt=()=>{
+        if(stoppedAttempt)return
+        stoppedAttempt=true
+        if(attemptSession&&owned===attemptSession)owned=undefined
+        attemptSession?.stop()
+      }
+      const handleAttemptLost=()=>{
+        if(!established){stopAttempt();return}
+        if(attemptSession&&owned===attemptSession)lose('owner-lost')
+      }
+      if(!owned){
+        ownerAddress=address
+        attemptSession=openPersonalOwner(address,active.sender,handleAttemptLost)
+        owned=attemptSession
+      }else{
+        if(ownerAddress!==address)throw Error('Camera route changed')
+        attemptSession=owned
+      }
+      try{
+        const files=await catalog(address,verify,signal,()=>attemptSession!.request(['gallery']))
+        if(stoppedAttempt||owned!==attemptSession)throw Error('Camera disconnected')
+        established=true
+        return files
+      }catch(error){
+        lastError=error
+        stopAttempt()
+        if(attempt>=backoffs.length||signal.aborted||!isTransientConnectError(error))throw error
+        const delayMs=backoffs[attempt]
+        onLog?.('connect-retry',{attempt:attempt+1,delayMs,address,error:error instanceof Error?error.message:String(error)})
+        await abortableDelay(delayMs,signal)
+      }
+    }
+    throw lastError
   }
   const connect=cameraOperation(async signal=>{const binding=(await getSettings()).personalWifiBinding;return {binding,address:await route('--saved-camera',binding,signal)}},({address,binding},signal)=>read(address,async()=>{
     if(await route('--check-camera',binding,signal)!==address)throw Error('Camera adapter changed. Retry.')
@@ -108,7 +156,7 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
     guard(e);const current=lease,session=owned,address=ownerAddress
     if(!address||!session||!current||current.lost||current.id!==id||current.sender!==e.sender)throw Error('Camera disconnected')
     if(session.busy)return current.files
-    const verify=async()=>{try{if(await route('--check-camera',current.binding,current.signal)!==address||current!==lease||owned!==session)throw Error('Camera route changed')}catch(error){if(owned===session)lose();throw error}}
+    const verify=async()=>{try{if(await route('--check-camera',current.binding,current.signal)!==address||current!==lease||owned!==session)throw Error('Camera route changed')}catch(error){if(owned===session)lose('verify-failed');throw error}}
     const fresh=await catalog(address,verify,current.signal,()=>session.request(['gallery']));if(current!==lease||owned!==session)throw Error('Camera disconnected');current.files=fresh;return fresh
   })
   function watch(id:string,sender:Electron.WebContents,binding:Binding|undefined,address:string,files:T){
@@ -132,6 +180,7 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
     const timer=setInterval(()=>{
       if(!lease||lease.stop!==stop)return
       try{if(Object.values(networkInterfaces()).some(rows=>rows?.some(row=>row.address===address)))return}catch{return}
+      onLog?.('interface-lost',{address,leaseId:id})
       clearInterval(timer);clearInterval(telemetryTimer);if(activeTelemetryTimer===telemetryTimer)activeTelemetryTimer=undefined;if(lease.lost)return;lease.lost=true;close()
       if(!sender.isDestroyed())sender.send('personal:galleryLost',id)
     },1000)
@@ -158,7 +207,7 @@ export function registerPersonalWifi<T>(catalog:(address:string,verify:()=>Promi
        if(!binding||binding.adapter!==previous!.binding?.adapter||binding.profile!==previous!.binding?.profile)throw Error('Camera binding changed.')
       return readCurrent(binding,signal)
     })():channel==='personal:wifiStartup'?startup(signal):connect(signal)
-    const result=operation.then(files=>{signal.throwIfAborted();const r=routes.get(signal);if((retry||watchGallery===true)&&files!=null&&r){lease=undefined;previous?.stop();watch(id,e.sender,r.binding,r.address,files)}else close();return files}).catch(error=>{if(active?.controller===controller)close();throw error}).finally(()=>{signal.removeEventListener('abort',release);release()})
+    const result=operation.then(files=>{signal.throwIfAborted();const r=routes.get(signal);if((retry||watchGallery===true)&&files!=null&&r){lease=undefined;previous?.stop();watch(id,e.sender,r.binding,r.address,files)}else close();return files}).catch(error=>{onLog?.(retry?'galleryRetry-failed':channel==='personal:wifiStartup'?'startup-failed':'connect-failed',{error:error instanceof Error?error.message:String(error),aborted:signal.aborted});if(active?.controller===controller)close();throw error}).finally(()=>{signal.removeEventListener('abort',release);release()})
     active={id,sender:e.sender,controller,result,channel};return result
   })
   ipcMain.handle('personal:connectCancel',(e,id:string)=>{guard(e);if(lease?.sender===e.sender&&lease.id===id)lease.stop();if(active?.sender===e.sender&&active.id===id){close();active.controller.abort()}})

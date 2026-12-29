@@ -223,7 +223,8 @@ export function buildCameraReviewState({profile,root,serial,revision,inventory,m
     const cascadeSet=provenCascadePaths(files,cascadeProven&&volume==='storage_internal');
     const unchecked=paths.filter(p=>!tags.has(p)).filter(p=>!present.has(p)||/\.(mp4|jpe?g)$/i.test(p));
     const volSelection={...selection,visible,selected,unchecked:[...new Set([...unchecked,...[...cascadedUnchecked].filter(p=>medium(p)===volume)])],
-      ...(allowUnsavedManual&&selection.mode!=='synced'?{allowUnsavedManual:true}:{})};
+      ...(allowUnsavedManual&&selection.mode!=='synced'?{allowUnsavedManual:true}:{}),
+      ...(cascadeProven&&volume==='storage_internal'?{allowDisposableProxy:true}:{})};
     const scene={
       camera:serial||'unconfirmed',
       media:volume,

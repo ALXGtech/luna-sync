@@ -128,14 +128,17 @@ export function personalReadTelemetry(address:string){
   const batch=batches.getStore();
   if(!batch?.onLost)throw Error('Camera owner required');
   return workerGrant(async()=>{
-    if(!batch.release||batch.closed||!batch.connection||batch.address!==address)throw Error('Camera session unavailable');
+    const conn=batch.connection;
+    if(!batch.release||batch.closed||!conn||batch.address!==address)throw Error('Camera session unavailable');
     try{
-      const sample=await batch.connection.readTelemetry(2500);
+      const sample=await conn.readTelemetry(2500);
       if(sample.battery)batch.lastTelemetryAt=Date.now();
       return sample;
     }catch(error){
+      if(!conn.isClosed)return {};
       if(batch.onLost&&!batch.closed){batch.closed=true;batch.onLost()}
-      await batch.connection.close().catch(()=>{});batch.connection=undefined;
+      await conn.close().catch(()=>{});
+      if(batch.connection===conn)batch.connection=undefined;
       throw error;
     }
   });

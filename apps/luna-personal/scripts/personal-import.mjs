@@ -571,6 +571,8 @@ async function serve(address){
   };
   process.on('message',onControl);
   const emitDeleteProgress=ev=>{if(process.connected)process.send({type:'camera-delete-progress',...ev})};
+  let opInFlight=false;
+  let pendingLost=false;
   await withPersonalCameraBatch(async()=>{
     for await(const [msg] of on(process,'message',{signal:end.signal})){
       if(msg.type==='stop')break;
@@ -589,6 +591,7 @@ async function serve(address){
         opCtl=new AbortController();
         activeOp={opId:opId??'',cancellable:true,controller:opCtl};
       }
+      opInFlight=true;
       try{if(msg.args[0]==='gallery'){
           const page=await personalGalleryPaths(address);if(!page)throw Error('Camera catalog unavailable');result={...page,complete:true};
         }
@@ -685,13 +688,22 @@ async function serve(address){
         if(process.connected)process.send({type:'done',...(opId?{opId}:{}),result});
       }catch(e){if(process.connected)process.send({type:'done',...(opId?{opId}:{}),error:e.message})}
       finally{
+        opInFlight=false;
         activeOpId='';
         batchControl.resetStop(false);
         if(opCtl&&activeOp?.controller===opCtl)activeOp=null;
         if(opId){cancelledOps.delete(opId);stoppedOps.delete(opId)}
+        if(pendingLost){
+          pendingLost=false;
+          if(process.connected)process.send({type:'lost'});
+        }
       }
     }
-  },()=>{if(process.connected)process.send({type:'lost'});end.abort()},end.signal,battery=>{if(process.connected)process.send({type:'telemetry',battery})}).catch(e=>{if(!end.signal.aborted)throw e});
+  },()=>{
+    end.abort();
+    if(opInFlight)pendingLost=true;
+    else if(process.connected)process.send({type:'lost'});
+  },end.signal,battery=>{if(process.connected)process.send({type:'telemetry',battery})}).catch(e=>{if(!end.signal.aborted)throw e});
   process.off('message',onControl);
   batchControl.dispose();
   if(process.connected)process.disconnect();

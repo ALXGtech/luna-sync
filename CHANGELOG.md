@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.2 (2026-12-29) - Post-Sync Disconnect / Reconnect & `Delete synced to PC files` Fixes
+
+### Fixed
+- **`Delete synced to PC files` and manual `Delete from camera?` when `Save LRV` is off (default):** verified `VID_*.mp4` clips are no longer blocked just because their paired camera-side preview proxy `LRV_*.lrv` was not saved to PC/NAS. Verified videos delete in one click in `Delete synced to PC files`, `Protected camera review`, and `Delete from camera?`, and paired proxies are labeled `Camera preview proxy (deleted with video)`. Unsaved or modified `VID_*.mp4`, missing live `.lrv` probes, active `Downloads`, RAW `.dng` / `JPG + DNG` pairs, `LIV_*`, orphan `.lrv` files, and unknown sidecars remain blocked fail-closed.
+- **Camera disconnect after long syncs:** switched the persistent TCP `6666` UCD2 session reader from a paused async iterator to a continuous flowing `data` reader (draining unsolicited camera frames during multi-minute HTTP downloads) and made background battery/storage telemetry polls strictly fail-soft so a telemetry timeout no longer destroys the camera session.
+- **`Reconnect` reliability without rebooting the camera:**
+  - Serialized exiting `file-owner` workers before spawning a new session so reconnect does not collide on the camera grant port (`UDP 48361`) or TCP `6666`.
+  - Delivered operation errors (`done`) before disconnect events (`lost`) and added up to 2 short abortable TCP `6666` retries (`600 ms`, `1200 ms`) for transient post-Wi-Fi errors while guarding against stale sessions during connect.
+  - Handled transient Windows WLAN `disconnecting` (`state == 3`) inside `PersonalWifi.exe` instead of aborting early.
+  - Surfaced manual `Reconnect` errors in the status bar on every tab (instead of swallowing them silently) and logged disconnect / retry reasons to `main-*.log` and `personal-wifi.jsonl`.
+
 ## v1.1.1 (2026-12-24) - Photo Culling Viewer, Standalone Photo Delete, Safe Unsaved Delete Confirm & Sync / Queue Fixes
 
 ### Added

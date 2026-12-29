@@ -1,4 +1,5 @@
-import {classifyCompanionGroups} from './companion-groups.mts';
+import {posix} from 'node:path';
+import {classifyCompanionGroups,isStrictVidLrvPair} from './companion-groups.mts';
 import {isDeepStrictEqual} from 'node:util';
 
 type File = {path:string,version:string,medium?:string,favorite:boolean|null,verified?:boolean,cascadeKnown?:boolean};
@@ -6,7 +7,7 @@ type Library = {root:string,complete:boolean,unmappedUnknown?:boolean,missing?:s
 type Origin = {camera:string,media:string,revision:number,source:string,version:string,bytes:number,sha256:string};
 type Scene = {camera:string,media:string,revision:number,complete:boolean,files:File[],origins?:Origin[],
   working:Library,archive:Library,jobs:{id?:number|string,source:string,role:string,state:string,camera?:string,media?:string,version?:string}[]};
-type Selection = {mode:'selected'|'except-favorites'|'synced',visible:string[],selected:string[],unchecked:string[],allowUnsavedManual?:boolean};
+type Selection = {mode:'selected'|'except-favorites'|'synced',visible:string[],selected:string[],unchecked:string[],allowUnsavedManual?:boolean,allowDisposableProxy?:boolean};
 const roles=['working','archive'] as const;
 const key=(p:string)=>p.normalize('NFKC').toLowerCase();
 const text=(s:unknown)=>typeof s==='string' && s.trim().length>0;
@@ -27,6 +28,7 @@ export function review(s:Scene,q:Selection,archiveDigests:ReadonlySet<string>=ne
   if(!text(s.camera)||!text(s.media)||!Number.isSafeInteger(s.revision)||!Array.isArray(s.jobs)||
     !['selected','except-favorites','synced'].includes(q.mode)||
     (q.allowUnsavedManual!==undefined&&typeof q.allowUnsavedManual!=='boolean')||
+    (q.allowDisposableProxy!==undefined&&typeof q.allowDisposableProxy!=='boolean')||
     ![q.visible,q.selected,q.unchecked].every(x=>Array.isArray(x)&&x.every(physical)))throw Error('Invalid review input');
   if(s.jobs.some(j=>!physical(j.source)||!roles.includes(j.role as typeof roles[number])||!text(j.state)||
     [j.camera,j.media,j.version].some(pin=>pin!==undefined&&!text(pin))))throw Error('Invalid dependency');
@@ -38,10 +40,12 @@ export function review(s:Scene,q:Selection,archiveDigests:ReadonlySet<string>=ne
   const files=new Map(s.files.map(f=>[f.path,f]));
   const allowUnsaved=q.mode!=='synced'&&q.allowUnsavedManual===true;
   const lossPlans=classifyCompanionGroups(s.files.map(f=>({path:f.path,medium:s.media,requested:requested(f),
-    verified:f.verified,cascadeKnown:f.cascadeKnown})),{requireVerified:!allowUnsaved}).filter(g=>g.requestedPaths.length);
+    verified:f.verified,cascadeKnown:f.cascadeKnown})),{requireVerified:!allowUnsaved,allowDisposableProxy:q.allowDisposableProxy===true}).filter(g=>g.requestedPaths.length);
   const rows=[];
   for(const plan of lossPlans){
     const members=plan.physicalPaths.map(path=>files.get(path)!);
+    const disposablePair=q.allowDisposableProxy===true&&isStrictVidLrvPair(members);
+    const isDisposableProxy=(f:File)=>disposablePair&&/^lrv_[^/]+\.lrv$/i.test(posix.basename(f.path));
     const id=JSON.stringify([plan.medium,...plan.physicalPaths]);
     const reasons=new Set(plan.blockers);
     if(s.complete!==true)reasons.add('Incomplete camera catalog');
@@ -50,14 +54,14 @@ export function review(s:Scene,q:Selection,archiveDigests:ReadonlySet<string>=ne
       if(unchecked.has(f.path))reasons.add('Unchecked group member');
       if(q.mode!=='selected'&&f.favorite!==false)reasons.add('Favorite or unknown favorite status');
     }
-    if(q.mode==='synced'&&members.some(f=>!archiveDigests.has(f.path)))reasons.add('Archive length or SHA-256 not proven for every affected path');
+    if(q.mode==='synced'&&members.some(f=>!isDisposableProxy(f)&&!archiveDigests.has(f.path)))reasons.add('Archive length or SHA-256 not proven for every affected path');
     // Older scenes supply already scoped jobs without pins. Keep blocking those conservatively.
     const deps=s.jobs.filter(j=>(j.camera===undefined||j.camera===s.camera)&&(j.media===undefined||j.media===s.media)&&
       members.some(f=>key(f.path)===key(j.source)&&(j.version===undefined||j.version===f.version))&&j.state!=='Verified'&&j.state!=='Cancelled');
     if(deps.length)reasons.add(`Needed by ${deps.length} downloads: ${deps.map(j=>`${j.role} ${j.source} ${j.state}`).sort().join(', ')}`);
     const evidence=members.map(f=>({f,working:presence(s.working,f),archive:presence(s.archive,f)}));
     // D05: synced auto-cleanup always requires verified archive originals; manual modes may opt in with explicit copy-risk warning.
-    if(!allowUnsaved&&evidence.some(e=>e.archive.state!=='Found'))reasons.add('Archive original missing or not checked');
+    if(!allowUnsaved&&evidence.some(e=>!isDisposableProxy(e.f)&&e.archive.state!=='Found'))reasons.add('Archive original missing or not checked');
     if(evidence.some(e=>e.working.reason==='Ambiguous copy identity'))reasons.add('Ambiguous working copy identity');
     for(const {f,working,archive} of evidence)rows.push({path:f.path,version:f.version,favorite:f.favorite??null,verified:f.verified===true,group:id,requested:requested(f),reasons:[...reasons],
       downloads:deps.filter(j=>key(j.source)===key(f.path)).map(j=>({...(j.id===undefined?{}:{id:j.id}),role:j.role,source:j.source,state:j.state})).sort((a,b)=>a.role.localeCompare(b.role)||a.state.localeCompare(b.state)),
